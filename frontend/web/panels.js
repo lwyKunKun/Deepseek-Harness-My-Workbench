@@ -1678,17 +1678,63 @@ PANELS.project = function (body, meta, head) {
         { id: 'upload', label: '上传文件到此处…' },
         { separator: true },
         { id: 'session', label: '在这里开一条会话' },
+        { separator: true },
+        { id: 'del', label: '删除' },
       ], function (id) {
         selectDir(n.path);
         if (id === 'mkdir') startCreate(n.path, kids, 'dir');
         else if (id === 'mkfile') startCreate(n.path, kids, 'file');
         else if (id === 'upload') { uploadTarget = n.path; inputEl.click(); }
         else if (id === 'session') openSession(n.path);
+        else if (id === 'del') askDelete(n);
       });
     } else {
       row.addEventListener('click', function () { previewFile(n.path, n.name); });
+      // 右键：文件就一个「删除」
+      wbBindMenu(row, [
+        { id: 'del', label: '删除' },
+      ], function (id) {
+        if (id === 'del') askDelete(n);
+      });
     }
+    // 行尾 🗑（悬停才冒出来）：跟右键同一个入口
+    var del = wbEl('span', 'ftree-del', '🗑');
+    del.title = '删除';
+    del.addEventListener('click', function (e) {
+      e.stopPropagation();
+      askDelete(n);
+    });
+    row.appendChild(del);
     return node;
+  }
+
+  /** 删除一个文件 / 文件夹：确认一下 → 移回收站 → 刷新父目录那一层。 */
+  function askDelete(n) {
+    wbDialog({
+      title: '删除「' + n.name + '」',
+      desc: (n.isDir ? '整个文件夹（里面的东西一起）' : '这个文件')
+        + '会移到回收站（data/trash/），拷回去就能还原。',
+      submitText: '确认删除',
+      fields: [],
+      onSubmit: function () {
+        return wbApi('POST', '/api/fs/delete', { scene: sceneId, path: n.path }).then(function (r) {
+          if (!r || !r.ok) throw new Error((r && r.error) || '删除失败');
+          // 选中 / 上传落点要是被删的东西（或它里面的），就退回根目录
+          if (selected === n.path || selected.indexOf(n.path + '/') === 0) selectDir(treeRoot);
+          if (uploadTarget === n.path || uploadTarget.indexOf(n.path + '/') === 0) uploadTarget = '';
+          delete rowsByPath[n.path];
+          wbAct(sceneId, '删除' + (n.isDir ? '文件夹' : '文件'), n.path, { 回收站: r.trash });
+          wbToast('已删除「' + n.name + '」（移到 ' + r.trash + '，可还原）');
+          // 父目录那一层重新拉（根目录的容器也有 __dir，同一个口径）
+          var parent = n.path.slice(0, n.path.lastIndexOf('/')) || treeRoot;
+          var container = kidsOf(parent);
+          if (container) refreshKids(container);
+          return { ok: true };
+        }).catch(function (e) {
+          throw new Error(e && e.message || e);   // 让弹窗把错误亮出来
+        });
+      },
+    });
   }
 
   /** 展开 / 收起一个文件夹（没加载过就先拉一层）。 */
@@ -1732,13 +1778,15 @@ PANELS.project = function (body, meta, head) {
     rows.forEach(function (n) { container.appendChild(nodeEl(n, depth)); });
   }
 
-  /** 重新拉一个目录的内容（建完东西后刷新那一块）。 */
+  /** 重新拉一个目录的内容（建完 / 删完东西后刷新那一块）。 */
   function refreshKids(container) {
     var dir = container && container.__dir;
     if (!dir) return;
     wbApi('GET', '/api/fs/tree?dir=' + encodeURIComponent(dir) + '&depth=1').then(function (r) {
       if (!r || !r.ok) return;
       fillKids(container, r.rows);
+      // 刷的是树根 ⇒ 节头部的「N 项」也跟着对齐（load 只在整棵重拉时才更新它）
+      if (container === list && acts && acts.diag) acts.diag.textContent = r.rows.length + ' 项';
     });
   }
 

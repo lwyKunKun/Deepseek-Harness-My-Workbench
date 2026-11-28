@@ -1233,6 +1233,18 @@ body { overflow: hidden; }
    现在这个面板宽两栏了，直接换行显示全名。 */
 .ftree-name { flex: 1 1 auto; min-width: 0; white-space: normal; word-break: break-all; }
 .ftree-size { flex: 0 0 auto; color: var(--text-dim); font-size: 11px; }
+/* 行尾 🗑：悬停那一行才冒出来（右键菜单里也有同一个「删除」） */
+.ftree-del {
+  flex: 0 0 auto;
+  visibility: hidden;
+  cursor: pointer;
+  opacity: 0.55;
+  font-size: 11px; line-height: 1;
+  padding: 2px 3px; border-radius: 4px;
+  user-select: none;
+}
+.ftree-row:hover .ftree-del { visibility: visible; }
+.ftree-del:hover { opacity: 1; background: var(--bg-panel-hover); }
 .ftree-empty { padding: 1px 8px 1px 26px; color: var(--text-dim); font-size: var(--fs-xs); }
 .ftree-hit { background: var(--accent-soft); }
 .ftree-hit:hover { background: var(--accent-soft); }

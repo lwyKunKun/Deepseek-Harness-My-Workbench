@@ -478,6 +478,84 @@ function handleFsCreate(res, body) {
   sendJson(res, 200, { ok: true, kind, name, path: target, dir: abs, verdict: v });
 }
 
+/**
+ * 删除一个文件 / 文件夹（文件树行尾 🗑 或右键「删除」）。
+ *
+ * 不是真删 —— 跟「删除场景」同一口径：**移到回收站** data/trash/fs-<时间戳>-<名字>/，
+ * 手动拷回去就能还原。票据这类东西，手一抖真删了就找不回来。
+ */
+function handleFsDelete(res, body) {
+  const scene = String(body.scene || '').trim();
+  const rawPath = String(body.path || '').trim();
+  if (!scene) { sendJson(res, 400, { ok: false, error: '要删哪个场景下的东西？' }); return; }
+  const sc = getScene(scene);
+  if (!sc) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + scene }); return; }
+  if (!rawPath) { sendJson(res, 400, { ok: false, error: '要删什么？' }); return; }
+
+  // 只许删「角色自己的地盘」里的东西；目录本身（项目目录 / 项目记忆）不能删
+  const abs = path.resolve(rawPath);
+  const homeRoot = sceneWriteRoots(sc).find((r) => abs === r || abs.startsWith(r + path.sep));
+  if (!homeRoot) {
+    sendJson(res, 403, { ok: false, error: '只能删这个角色自己目录里的东西（项目目录 / 项目记忆）' });
+    return;
+  }
+  if (abs === homeRoot) { sendJson(res, 400, { ok: false, error: '这个目录本身不能删（只能删它里面的东西）' }); return; }
+  if (!fsAllowed(abs)) { sendJson(res, 403, { ok: false, error: '这个路径不在允许范围内' }); return; }
+  let st;
+  try { st = fs.lstatSync(abs); } catch (e) {
+    sendJson(res, 404, { ok: false, error: '没有这个东西：' + abs }); return;
+  }
+
+  // 分档判定（跟新建同一口径：工作台内用相对路径，外面用绝对路径）
+  const rel = (abs === PATHS.root || abs.startsWith(PATHS.root + path.sep))
+    ? path.relative(PATHS.root, abs).split(path.sep).join('/')
+    : abs;
+  const v = authority.check(rel, scene);
+  if (!v.allowed) { sendJson(res, 403, { ok: false, error: v.why, verdict: v }); return; }
+
+  // 移到回收站：data/trash/fs-<时间戳>-<名字>/，撞名就再补个序号
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  const trashDir = path.join(PATHS.data, 'trash');
+  fs.mkdirSync(trashDir, { recursive: true });
+  let trash = path.join(trashDir, 'fs-' + stamp + '-' + path.basename(abs));
+  for (let i = 1; fs.existsSync(trash); i++) {
+    trash = path.join(trashDir, 'fs-' + stamp + '-' + path.basename(abs) + '-' + i);
+  }
+  try {
+    fs.renameSync(abs, trash);
+  } catch (e) {
+    // 跨盘 rename 会失败（EXDEV）⇒ 拷过去再删原件
+    if (e && e.code === 'EXDEV') {
+      try {
+        fs.cpSync(abs, trash, { recursive: true });
+        fs.rmSync(abs, { recursive: true, force: true });
+      } catch (e2) {
+        sendJson(res, 500, { ok: false, error: '移不动：' + (e2 && e2.message || e2) });
+        return;
+      }
+    } else {
+      sendJson(res, 500, { ok: false, error: '移不进回收站：' + (e && e.message || e) });
+      return;
+    }
+  }
+
+  const relTrash = path.relative(PATHS.root, trash).split(path.sep).join('/');
+  writelog.appendApiWrite({
+    path: rel, scene, sceneName: sc.name,
+    at: Date.now(), time: Date.now(),
+    op: 'delete',
+    content: null,
+  });
+  actlog.append({
+    scene, actor: 'user',
+    action: st.isDirectory() ? '删除文件夹' : '删除文件',
+    target: rel,
+    detail: { 回收站: relTrash },
+  });
+
+  sendJson(res, 200, { ok: true, name: path.basename(abs), path: rel, trash: relTrash });
+}
+
 /* ── 面板代理端口池：每个 AI 面板一个独立 origin = 独立 localStorage ── */
 function panelHandler(req, res) {
   const url = new URL(req.url, 'http://x');
@@ -722,6 +800,13 @@ export async function handleRequest(req, res) {
       let body = {};
       try { body = JSON.parse((await readBody(req)) || '{}'); } catch (e) { body = {}; }
       handleFsCreate(res, body);
+      return;
+    }
+    // ── 删除文件 / 文件夹（移回收站，不真删）────────────────────
+    if (p === '/api/fs/delete' && req.method === 'POST') {
+      let body = {};
+      try { body = JSON.parse((await readBody(req)) || '{}'); } catch (e) { body = {}; }
+      handleFsDelete(res, body);
       return;
     }
 
