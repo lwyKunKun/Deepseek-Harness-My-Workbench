@@ -1860,6 +1860,8 @@ PANELS.project = function (body, meta, head) {
         var img = wbEl('img', 'ftree-img');
         img.src = r.dataUrl;
         img.alt = name;
+        img.title = '点击放大';
+        img.addEventListener('click', function () { wbLightbox(r.dataUrl, name); });
         box.appendChild(img);
         box.scrollTop = 0;
         return;

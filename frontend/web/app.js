@@ -1854,6 +1854,27 @@ function wbDialog(spec) {
 }
 window.wbDialog = wbDialog;
 
+/** 点图看大图：全屏遮罩居中一张，点哪儿（或 Esc）都关。
+ *  预览框里那张太小看不清票据细节 ⇒ 放到全屏再看。 */
+function wbLightbox(src, title) {
+  var overlay = el('div', 'wb-lightbox');
+  var img = el('img', 'wb-lightbox-img');
+  img.src = src;
+  img.alt = title || '';
+  overlay.appendChild(img);
+  if (title) overlay.appendChild(el('div', 'wb-lightbox-cap', title));
+  function close() {
+    if (!overlay.isConnected) return;
+    overlay.remove();
+    document.removeEventListener('keydown', onKey);
+  }
+  function onKey(e) { if (e.key === 'Escape') close(); }
+  overlay.addEventListener('click', close);
+  document.addEventListener('keydown', onKey);
+  wbRoot().appendChild(overlay);
+}
+window.wbLightbox = wbLightbox;
+
 function wbAction(spec) {
   if (!spec) return Promise.resolve(null);
   var call = function (url, body) {
