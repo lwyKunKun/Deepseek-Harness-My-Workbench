@@ -1854,10 +1854,25 @@ PANELS.project = function (body, meta, head) {
     box.textContent = '读 ' + name + ' …';
     wbApi('GET', '/api/fs/read?path=' + encodeURIComponent(p)).then(function (r) {
       if (!r || !r.ok) { box.textContent = '读不了：' + (r && r.error || '未知'); return; }
+      var head = '── ' + name + '（' + sizeText(r.size) + '）──';
+      if (r.dataUrl) {                    // 图片：画真图，不再把字节硬解成乱码
+        box.textContent = head;
+        var img = wbEl('img', 'ftree-img');
+        img.src = r.dataUrl;
+        img.alt = name;
+        box.appendChild(img);
+        box.scrollTop = 0;
+        return;
+      }
+      if (r.binary) {                     // 其他二进制：明确说不预览
+        box.textContent = head + '\n（二进制文件，不预览内容 —— 用对应的软件打开看）';
+        box.scrollTop = 0;
+        return;
+      }
       var text = String(r.text || '');
       var lines = text.split('\n');
       var cut = lines.length > 200;
-      box.textContent = '── ' + name + '（' + sizeText(r.size) + '）──\n'
+      box.textContent = head + '\n'
         + lines.slice(0, 200).join('\n') + (cut ? '\n…（后面还有，滚下去看）' : '');
       box.scrollTop = 0;
     });

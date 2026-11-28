@@ -1262,6 +1262,13 @@ body { overflow: hidden; }
   font-size: 11px; line-height: 1.5; color: var(--text-dim);
   white-space: pre-wrap; word-break: break-all;
 }
+/* 图片预览：服务端给 base64，这里画真图（以前是把字节硬解成乱码） */
+.ftree-img {
+  display: block; max-width: 100%; max-height: 220px;
+  margin-top: var(--sp-1);
+  border: 1px solid var(--border); border-radius: 6px;
+  object-fit: contain;
+}
 
 /* 卡片上「这个角色挂了项目目录」的标记 */
 .scene-name-row { display: flex; align-items: center; gap: var(--sp-2); }

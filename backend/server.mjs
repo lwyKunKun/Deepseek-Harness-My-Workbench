@@ -276,6 +276,19 @@ function handleFsList(res, dir) {
   sendJson(res, 200, { ok: true, dir: abs, rows });
 }
 
+/* 图片扩展名 ⇒ 预览成真图（base64 给前端）；常见二进制 ⇒ 明确不读文本；
+ * 没认识的扩展名再探头 8KB 看 NUL 字节，防得住不带扩展名的二进制。
+ * （以前一律 utf8 硬解，点开照片下面就是一屏乱码。） */
+const FS_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'svg', 'avif']);
+const FS_BINARY_EXTS = new Set([
+  'pdf', 'zip', 'gz', 'tar', 'rar', '7z', 'dmg', 'iso',
+  'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
+  'mp3', 'mp4', 'mov', 'wav', 'flac', 'avi', 'mkv',
+  'woff', 'woff2', 'ttf', 'otf', 'eot',
+  'wasm', 'bin', 'exe', 'dll', 'so', 'dylib', 'class', 'o', 'a',
+  'db', 'sqlite', 'sqlite3', 'pyc', 'jar',
+]);
+
 function handleFsRead(res, p) {
   const abs = fsResolve(p || '');
   if (!abs) { sendJson(res, 403, { ok: false, error: '这个文件不在允许范围内' }); return; }
@@ -284,6 +297,32 @@ function handleFsRead(res, p) {
     sendJson(res, 404, { ok: false, error: '文件不存在' }); return;
   }
   if (st.size > 2 * 1024 * 1024) { sendJson(res, 413, { ok: false, error: '文件太大（>2MB）' }); return; }
+
+  const ext = path.extname(abs).slice(1).toLowerCase();
+
+  // 图片 ⇒ base64 给前端画真图
+  if (FS_IMAGE_EXTS.has(ext)) {
+    const b64 = fs.readFileSync(abs).toString('base64');
+    const mime = ext === 'svg' ? 'image/svg+xml'
+      : (ext === 'jpg' ? 'image/jpeg'
+        : (ext === 'ico' ? 'image/x-icon' : 'image/' + ext));
+    sendJson(res, 200, { ok: true, path: abs, size: st.size, binary: true, image: true, dataUrl: 'data:' + mime + ';base64,' + b64 });
+    return;
+  }
+  // 其他已知二进制 ⇒ 干脆不读，免得 utf8 硬解出一屏乱码
+  if (FS_BINARY_EXTS.has(ext)) {
+    sendJson(res, 200, { ok: true, path: abs, size: st.size, binary: true });
+    return;
+  }
+  // 没认识的扩展名 ⇒ 探头 8KB，有 NUL 字节就当二进制
+  const probeLen = Math.min(8192, st.size);
+  const probe = Buffer.alloc(probeLen);
+  const fd = fs.openSync(abs, 'r');
+  try { fs.readSync(fd, probe, 0, probeLen, 0); } finally { fs.closeSync(fd); }
+  if (probe.includes(0)) {
+    sendJson(res, 200, { ok: true, path: abs, size: st.size, binary: true });
+    return;
+  }
   sendJson(res, 200, { ok: true, path: abs, size: st.size, text: fs.readFileSync(abs, 'utf8') });
 }
 
