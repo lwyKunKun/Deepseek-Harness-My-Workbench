@@ -402,6 +402,88 @@ function wbActlogView(box, sceneId, onLoad) {
 PANELS.memory = function (body, meta, head) {
   var acts = wbHeadActs(head, meta.id);
   var scene = meta.scenario;
+
+  /* ⟳ AI：工作台把留痕/写痕/资产清单收成素材文件，派给场景自己的常驻 AI，
+     让它重写 §〇 当前交接。写盘是异步的 ⇒ 派单后轮询 §〇，变了就广播重读。 */
+  wbHeadButton(head, '⟳ AI', '让场景 AI 依据最新留痕与文件变动，重写 §〇 当前交接', function () {
+    acts.diag.textContent = 'AI 总结中…';
+    // 先记下现在文件里 §〇 那段原文（自动区标记也在内），AI 写完才好对比
+    wbApi('GET', '/api/memory?scene=' + encodeURIComponent(scene)).then(function (m0) {
+      var before = '';
+      if (m0 && m0.ok) {
+        var t0 = String(m0.main || '');
+        var i0 = t0.lastIndexOf('## §〇');
+        if (i0 >= 0) {
+          var e0 = t0.indexOf('\n## ', i0 + 6);
+          before = t0.slice(i0, e0 < 0 ? t0.length : e0);
+        }
+      }
+      return wbApi('POST', '/api/scene/ai-refresh', { scene: scene }).then(function (r) {
+        if (!r || !r.ok) {
+          acts.diag.textContent = 'AI 没接活';
+          wbToast('没派出去：' + ((r && r.error) || '未知'), true);
+          return;
+        }
+        acts.diag.textContent = '已派单 ' + (r.hash || '');
+        if (r.sessionCreated) {
+          // 面板的 pin 配置是渲染时写死在 iframe 地址里的 ⇒ 新会话要刷新一次才能接上
+          //（接上后队列里的派单就会被处理；以后再点就不需要刷新了）
+          wbToast('刚给场景建了常驻会话，1 秒后刷新页面让它接上…');
+          setTimeout(function () { location.reload(); }, 1200);
+          return;
+        }
+        wbToast('已派给场景 AI，写完这边自动重读');
+        var tries = 0;
+        var timer = setInterval(function () {
+          tries++;
+          wbApi('GET', '/api/memory?scene=' + encodeURIComponent(scene)).then(function (m) {
+            if (!m || !m.ok) return;
+            var t = String(m.main || '');
+            var i = t.lastIndexOf('## §〇');
+            var cur = '';
+            if (i >= 0) {
+              var e = t.indexOf('\n## ', i + 6);
+              cur = t.slice(i, e < 0 ? t.length : e);
+            }
+            if (cur && cur !== before) {
+              clearInterval(timer);
+              acts.diag.textContent = '§〇 已更新';
+              wbToast('场景 AI 已把 §〇 刷新');
+              window.dispatchEvent(new CustomEvent('wb:mem-changed', { detail: { scene: scene } }));
+            } else if (tries > 40) {          // 3 秒一次 × 40 ≈ 2 分钟还没动静
+              clearInterval(timer);
+              acts.diag.textContent = 'AI 还没交活';
+            }
+          });
+        }, 3000);
+      });
+    }).catch(function (e) {
+      acts.diag.textContent = 'AI 没接活';
+      wbToast('没派出去：' + (e && e.message || e), true);
+    });
+  });
+
+  /* 「自动」开关：场景 AI 每轮跑完 ⇒ 服务端巡检自动派单刷新 §〇（关着页面也生效）。
+     节流在服务端（同场景 ≥10 分钟一次），这里只管开关显示。 */
+  var autoBtn = wbEl('button', 'panel-btn', '自动…');
+  autoBtn.title = '开/关：场景 AI 每轮跑完自动刷新 §〇（服务端巡检，关着页面也生效）';
+  function paintAuto() {
+    wbApi('GET', '/api/ai-auto').then(function (r) {
+      var on = !!(r && r.enabled);
+      autoBtn.textContent = on ? '自动·开' : '自动·关';
+      autoBtn.classList.toggle('solid', on);
+    });
+  }
+  autoBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    var on = autoBtn.textContent.indexOf('开') >= 0;
+    wbApi('POST', '/api/ai-auto', { enabled: !on }).then(function (r) {
+      wbToast(r && r.enabled ? '已开：场景 AI 每轮跑完自动刷新 §〇（10 分钟节流）' : '已关：自动刷新');
+      paintAuto();
+    });
+  });
+  paintAuto();
+  head.appendChild(autoBtn);
   var SECTIONS = [
     { key: '§〇', name: '当前交接', hint: '开场先读这一节，≤4K' },
     { key: '§一', name: '场景清单', hint: '这个项目有几个场景 / 几个面板' },
@@ -1419,6 +1501,52 @@ PANELS.project = function (body, meta, head) {
   var selTip = wbEl('span', 'proj-hint', '');
   tools.appendChild(selTip);
   wrap.appendChild(tools);
+
+  /* ── AI 整理：把目录清单+职责收成素材，派给场景自己的 AI 归类归档 ──
+     （像物业费的年份文件夹那样；整理是异步的 ⇒ 轮询目录签名，变了就重绘） */
+  var tidy = wbEl('button', 'chip', 'AI 整理');
+  tidy.title = '派给场景 AI：按职责归类文件、建子目录、更新索引（不删任何文件）';
+  tidy.addEventListener('click', function () {
+    if (!treeRoot) { wbToast('树还没加载好，稍等一下再点', true); return; }
+    selTip.textContent = 'AI 整理中…';
+    // 先记下当前目录签名（两层），AI 动过手就自动重绘
+    wbApi('GET', '/api/fs/tree?dir=' + encodeURIComponent(treeRoot) + '&depth=2').then(function (snap) {
+      var sig0 = JSON.stringify((snap && snap.rows || []).map(function (r) { return r.name + (r.isDir ? '/' : '') + '/' + (r.children || []).length; }));
+      return wbApi('POST', '/api/scene/ai-tidy', { scene: sceneId }).then(function (r) {
+        if (!r || !r.ok) {
+          selTip.textContent = 'AI 没接活';
+          wbToast('没派出去：' + ((r && r.error) || '未知'), true);
+          return;
+        }
+        if (r.sessionCreated) {
+          wbToast('刚给场景建了常驻会话，1 秒后刷新页面让它接上…');
+          setTimeout(function () { location.reload(); }, 1200);
+          return;
+        }
+        wbToast('已派给场景 AI 整理目录（' + (r.hash || '') + '），整理完自动重绘');
+        var tries = 0;
+        var timer = setInterval(function () {
+          tries++;
+          wbApi('GET', '/api/fs/tree?dir=' + encodeURIComponent(treeRoot) + '&depth=2').then(function (s2) {
+            var sig1 = JSON.stringify((s2 && s2.rows || []).map(function (x) { return x.name + (x.isDir ? '/' : '') + '/' + (x.children || []).length; }));
+            if (sig1 !== sig0) {
+              clearInterval(timer);
+              selTip.textContent = 'AI 已整理';
+              wbToast('场景 AI 已整理项目目录，重新加载');
+              load();
+            } else if (tries > 36) {          // 5 秒 × 36 ≈ 3 分钟
+              clearInterval(timer);
+              selTip.textContent = 'AI 还没交活（可能被额度挡了，稍后再点）';
+            }
+          });
+        }, 5000);
+      });
+    }).catch(function (e) {
+      selTip.textContent = 'AI 没接活';
+      wbToast('没派出去：' + (e && e.message || e), true);
+    });
+  });
+  tools.appendChild(tidy);
 
   /* ── 面包屑 + 搜索（深目录一层层点太费劲 ⇒ 加这两个） ────────── */
   var crumb = wbEl('div', 'proj-crumb');

@@ -718,8 +718,11 @@ async function deliverDispatch(rec, cookie) {
     '  ' + ackFile,
     '末行写【结束】。',
     '',
-    '⛔ 地盘（只写这三处，别的一律不碰）：',
+    '⛔ 地盘（只写下面这几处，别的一律不碰）：',
     '   ① backend/memory/' + rec.to + '/  —— 你自己场景的记忆',
+    ...((scene && String(scene.projectRoot || '').trim())
+      ? ['   ①′ ' + String(scene.projectRoot).trim() + ' —— 这个场景绑定的项目目录（也是你的地盘，可以在里面整理归档）']
+      : []),
     '   ② ' + ackFile,
     '   ③ backend/memory/_共享记忆/_跨场景通知.md（看板）',
     '   别的场景的记忆目录：⛔ 一个字都不许写（那是别人的地盘，写了会污染对方的判断）。',
@@ -743,6 +746,342 @@ async function deliverDispatch(rec, cookie) {
     return { error: '引擎没接受（HTTP ' + out.status + '）：' + why };
   }
   return { delivered: 'RPC-200 · 已唤醒 ' + rec.to + ' 的会话 ' + panel.sessionId, ackFile };
+}
+
+/* ── AI 自动总结：工作台收素材，派给场景自己的常驻 AI 重写 §〇 ──────
+ * 为什么素材先落成文件：派单正文限 200 字 / 10 行，留痕写痕塞不进去；
+ * 落在场景自己的记忆目录里（地盘内），AI 顺手就能读。
+ */
+/** 场景 → 常驻会话：没有就现建一条并写回场景 json（ai-refresh / ai-tidy 共用）。 */
+async function ensureSceneSession(sceneId, sc, cookie) {
+  const file = path.join(PATHS.scenarios, sceneId + '.json');
+  const raw = readJson(file);
+  const panel = raw && (raw.panels || []).find((p2) => p2.type === 'harness');
+  if (!panel) return { ok: false, error: '场景 json 里没有 harness 面板，没法绑常驻会话' };
+  if (panel.sessionId) return { ok: true, panel, sessionCreated: false };
+
+  const ws = findWorkspace(PATHS.root);
+  const created = await rpc('session/create', { request: ws ? { workspaceId: ws.workspaceId } : { cwd: PATHS.root } }, cookie);
+  if (!created.ok || !created.value || !created.value.sessionId) {
+    return { ok: false, error: '建会话失败：' + (created.error ? created.error.message : created.status) };
+  }
+  panel.sessionId = created.value.sessionId;
+  panel.sessionTitle = (sc.name || sceneId) + '·常驻';
+  const targets = Array.isArray(panel.pinTarget) ? panel.pinTarget.slice() : [];
+  if (!targets.includes(panel.sessionTitle)) targets.unshift(panel.sessionTitle);
+  panel.pinTarget = targets;
+  writeJson(file, raw);
+  return { ok: true, panel, sessionCreated: true };
+}
+
+function lastSec0(text) {
+  const lines = String(text || '').split('\n');
+  let start = -1;
+  let out = '';
+  for (let i = 0; i < lines.length; i++) {
+    if (/^##\s*§〇(?![〇一二三四五六七八九十])/.test(lines[i])) { start = i; out = ''; }
+    else if (start >= 0) {
+      if (/^##\s/.test(lines[i])) break;      // 撞到下一节 ⇒ 收工
+      out += lines[i] + '\n';
+    }
+  }
+  return out.trim() || '（还没写）';
+}
+
+function kbText(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + 'B';
+  return (n / 1024).toFixed(1) + 'K';
+}
+
+/** 资产两层概览（目录名 + 项数 / 文件名 + 大小），给 AI 一个「现在有什么」。 */
+function assetOverview(baseAbs) {
+  let kids;
+  try { kids = fsTreeChildren(baseAbs, 1, { n: 400, cut: false }); } catch (e) { return ['（读不了：' + (e && e.message || e) + '）']; }
+  if (!kids.length) return ['（空）'];
+  const out = [];
+  for (const k of kids.slice(0, 30)) {
+    if (k.isDir) {
+      const n = (k.children || []).length;
+      out.push('- ' + k.name + '/（' + n + ' 项）');
+      for (const c of (k.children || []).slice(0, 8)) {
+        out.push('  - ' + c.name + (c.isDir ? '/' : '（' + kbText(c.size) + '）'));
+      }
+      if (n > 8) out.push('  - …还有 ' + (n - 8) + ' 项');
+    } else {
+      out.push('- ' + k.name + '（' + kbText(k.size) + '）');
+    }
+  }
+  if (kids.length > 30) out.push('- …还有 ' + (kids.length - 30) + ' 项');
+  return out;
+}
+
+/**
+ * 场景 §〇 自动总结的核心：建绑会话 → 收素材（含场景 AI 的工具调用，bash 也在内）
+ * → 落素材文件 → 派单。手动按钮和「自动」触发共用这一份。
+ * 不直接碰 res —— 返回结果对象，由 HTTP 层 / 自动触发各自处理。
+ */
+async function sceneAiRefreshCore(sceneId, sc, cookie, source) {
+  // ① 常驻会话：没有就现建一条并绑上（派单的前提）
+  const sess = await ensureSceneSession(sceneId, sc, cookie);
+  if (!sess.ok) return { ok: false, error: sess.error };
+  const panel = sess.panel;
+  const sessionCreated = sess.sessionCreated;
+
+  // ② 素材：留痕 + 写痕 + 场景 AI 的工具调用 + 资产两层 + 现在的 §〇
+  const memDir = path.join(PATHS.memory, sceneId);
+  const infoFile = path.join(memDir, '项目信息.md');
+  let infoText = '';
+  try { infoText = fs.readFileSync(infoFile, 'utf8'); } catch (e) { /* 还没有就算了 */ }
+
+  const actsRaw = actlog.read(sceneId, { limit: 40 })
+    .map((e) => {
+      const l = actlog.lineOf(e) || (e.action + ' ' + (e.target || ''));
+      return '- ' + l.replace(/^-\s*/, '');      // lineOf 自带「- 」⇒ 别叠成「- -」
+    })
+    // 服务端 + 前端各记一笔 ⇒ 相邻的重复行只留一条（同一动作同一目标）
+    .filter((l, i, arr) => i === 0 || arr[i - 1] !== l);
+  const writes20 = writelog.writesFromApi()
+    .filter((w) => w.scene === sceneId)
+    .slice(-20)
+    .map((w) => '- ' + (w.tool || '写') + ' ' + w.path);
+  // 场景 AI 在常驻会话里的动作（来自引擎会话日志，bash 命令也看得见）
+  // ⇒ AI 用 CLI 干的活，总结时也在视野里。扫日志不便宜 ⇒ 只取最后 15 条。
+  let aiActs = [];
+  try {
+    aiActs = (actlog.aiActions(sceneId) || [])
+      .slice(-15)
+      .map((e) => {
+        const l = actlog.lineOf(e) || (e.action + ' ' + (e.target || ''));
+        return '- ' + l.replace(/^-\s*/, '');
+      })
+      .filter((l, i, arr) => i === 0 || arr[i - 1] !== l);
+  } catch (e) { /* 会话日志读不了就先没有这一节 */ }
+
+  const projectRoot = String(sc.projectRoot || '').trim();
+  const assetBase = projectRoot ? path.resolve(projectRoot) : path.join(memDir, '项目记忆');
+  const now0 = new Date();
+  const stamp = String(now0.getMonth() + 1).padStart(2, '0') + '-' + String(now0.getDate()).padStart(2, '0')
+    + ' ' + String(now0.getHours()).padStart(2, '0') + ':' + String(now0.getMinutes()).padStart(2, '0');
+
+  const material = [
+    '# 项目信息 · §〇 刷新素材（工作台 ' + stamp + (source === 'auto' ? ' · 自动触发' : '') + '）',
+    '',
+    '## 最近操作（操作留痕 · 最新 ' + actsRaw.length + ' 条）',
+    ...(actsRaw.length ? actsRaw : ['（还没有）']),
+    '',
+    '## 场景 AI 最近动作（常驻会话 · 最新 ' + aiActs.length + ' 条，bash 命令在内）',
+    ...(aiActs.length ? aiActs : ['（还没有）']),
+    '',
+    '## 最近文件变动（写痕 · 最新 ' + writes20.length + ' 条）',
+    ...(writes20.length ? writes20 : ['（还没有）']),
+    '',
+    '## 现在的资产（' + assetBase + '，两层）',
+    ...assetOverview(assetBase),
+    '',
+    '## 项目信息.md 里现在的 §〇',
+    lastSec0(infoText),
+    '',
+  ].join('\n');
+
+  const relMaterial = 'backend/memory/' + sceneId + '/_交接素材.md';
+  const v = authority.check(relMaterial, sceneId);
+  if (!v.allowed) return { ok: false, error: '素材文件写不进去（地盘判定没过）：' + v.why };
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.writeFileSync(path.join(memDir, '_交接素材.md'), material, 'utf8');
+
+  // ③ 派单（负载闸与 /api/dispatch 同口径；正文 ≤200 字，细节都在素材文件里）
+  const gate = await loadGate.gate();
+  if (gate.verdict !== 'ok') {
+    return { ok: false, error: '负载闸：' + gate.text + ' —— 现在派不了，等机器缓过来再点', gate };
+  }
+  const result = await dispatch.dispatch({
+    from: '工作台',
+    to: sceneId,
+    topic: '刷新项目信息 §〇 ' + stamp,
+    symptom: '§〇 当前交接多半过期。最新留痕/写痕/资产已整理到 ' + relMaterial,
+    how: '请你读素材，只改 backend/memory/' + sceneId + '/项目信息.md 的 §〇：干到哪儿/下一步/卡点 三行事实≤6行，其他节与自动区标记不许动',
+    verify: '回执附新 §〇 全文；其余零改动',
+    reply: '写完回执文件，等你的回执',
+  }, { deliver: (rec) => deliverDispatch(rec, cookie) });
+
+  actlog.append({
+    scene: sceneId, actor: 'user',
+    action: source === 'auto' ? 'AI 总结派单（自动）' : 'AI 总结派单',
+    target: 'backend/memory/' + sceneId + '/项目信息.md',
+    detail: { 素材: relMaterial, 派单: result.hash || '' },
+  });
+
+  // 手动派的单也计入「自动」节流 —— 刚手动刷过就别让巡检再自动刷一遍
+  if (result.ok) aiAutoMem().lastRun[sceneId] = Date.now();
+
+  if (!result.ok) {
+    return { ok: false, error: (result.errors || []).join('；') || '派单没成', warnings: result.warnings };
+  }
+  return {
+    ok: true, hash: result.hash, kind: result.kind, delivered: result.delivered,
+    sessionId: panel.sessionId, sessionCreated, material: relMaterial,
+  };
+}
+
+async function handleSceneAiRefresh(req, res, b) {
+  const sceneId = String(b.scene || '').trim();
+  const sc = getScene(sceneId);
+  if (!sc) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + sceneId }); return; }
+  const cookie = cookieOf(req);
+  if (!cookie) { sendJson(res, 401, { ok: false, error: '引擎未认证' }); return; }
+  const result = await sceneAiRefreshCore(sceneId, sc, cookie, 'manual');
+  sendJson(res, result.ok ? 200 : (result.gate ? 409 : 400), result);
+}
+
+/* ── AI 自动整理目录：把目录清单 + 场景职责落成素材，派给场景 AI 归类归档 ──
+ * 安全边界：只许在场景自己的基准目录（项目目录 / 项目记忆）内移动，
+ * 一个文件都不许删；实际落盘仍走受闸写接口 + 地盘判定。
+ */
+async function handleSceneAiTidy(req, res, b) {
+  const sceneId = String(b.scene || '').trim();
+  const sc = getScene(sceneId);
+  if (!sc) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + sceneId }); return; }
+  const cookie = cookieOf(req);
+  if (!cookie) { sendJson(res, 401, { ok: false, error: '引擎未认证' }); return; }
+
+  const sess = await ensureSceneSession(sceneId, sc, cookie);
+  if (!sess.ok) { sendJson(res, 400, { ok: false, error: sess.error }); return; }
+  const panel = sess.panel;
+  const sessionCreated = sess.sessionCreated;
+
+  // 素材：基准目录两层清单 + 场景职责/技能 + 最近写痕（新东西多半还没归位）
+  const memDir = path.join(PATHS.memory, sceneId);
+  const projectRoot = String(sc.projectRoot || '').trim();
+  const assetBase = projectRoot ? path.resolve(projectRoot) : path.join(memDir, '项目记忆');
+  const now0 = new Date();
+  const stamp = String(now0.getMonth() + 1).padStart(2, '0') + '-' + String(now0.getDate()).padStart(2, '0')
+    + ' ' + String(now0.getHours()).padStart(2, '0') + ':' + String(now0.getMinutes()).padStart(2, '0');
+
+  const writes10 = writelog.writesFromApi()
+    .filter((w) => w.scene === sceneId)
+    .slice(-10)
+    .map((w) => '- ' + (w.tool || '写') + ' ' + w.path);
+
+  const material = [
+    '# 项目目录 · 整理素材（工作台 ' + stamp + ' 自动收集）',
+    '',
+    '## 场景职责（分类要贴合它）',
+    '- 职责：' + (sc.duty || sc.description || sceneId),
+    ...(sc.skills && sc.skills.length ? ['- 技能：' + sc.skills.join(' / ')] : []),
+    '',
+    '## 基准目录（只能在这里面整理，外面的东西一律不碰）',
+    assetBase,
+    '',
+    '## 当前两层清单',
+    ...assetOverview(assetBase),
+    '',
+    '## 最近文件变动（写痕 · 最新 ' + writes10.length + ' 条，新东西多半还没归位）',
+    ...(writes10.length ? writes10 : ['（还没有）']),
+    '',
+  ].join('\n');
+
+  const relMaterial = 'backend/memory/' + sceneId + '/_整理素材.md';
+  const v = authority.check(relMaterial, sceneId);
+  if (!v.allowed) { sendJson(res, 403, { ok: false, error: '素材文件写不进去（地盘判定没过）：' + v.why }); return; }
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.writeFileSync(path.join(memDir, '_整理素材.md'), material, 'utf8');
+
+  const gate = await loadGate.gate();
+  if (gate.verdict !== 'ok') {
+    sendJson(res, 409, { ok: false, error: '负载闸：' + gate.text + ' —— 现在派不了，等机器缓过来再点', gate });
+    return;
+  }
+  const result = await dispatch.dispatch({
+    from: '工作台',
+    to: sceneId,
+    topic: '整理项目目录 ' + stamp,
+    symptom: '项目目录需归类归档：两层清单+职责+写痕已写入 ' + relMaterial,
+    how: '请你读素材，按职责整理基准目录：可建子目录、移动文件（只许在素材标注的基准目录内移动）；一个文件都不许删；同步更新 _文件索引.md',
+    verify: '回执列清单：新建目录、移动文件 原路径→新路径、索引改动',
+    reply: '写完回执文件，等你的回执',
+  }, { deliver: (rec) => deliverDispatch(rec, cookie) });
+
+  actlog.append({
+    scene: sceneId, actor: 'user',
+    action: 'AI 整理派单',
+    target: assetBase,
+    detail: { 素材: relMaterial, 派单: result.hash || '' },
+  });
+
+  if (!result.ok) {
+    sendJson(res, 400, { ok: false, error: (result.errors || []).join('；') || '派单没成', warnings: result.warnings });
+    return;
+  }
+  sendJson(res, 200, {
+    ok: true, hash: result.hash, kind: result.kind, delivered: result.delivered,
+    sessionId: panel.sessionId, sessionCreated, material: relMaterial, base: assetBase,
+  });
+}
+
+/* ── AI 自动总结（真·自动）：常驻会话每跑完一轮 ⇒ 自动派单刷新 §〇 ──
+ * 节流：同一场景 ≥10 分钟才自动派一次（不然「派单这轮」结束又触发下一轮 ⇒ 死循环）。
+ * 状态挂 globalThis：插件模式里 server.mjs 每次请求都是新实例，模块变量不算数。
+ * 开关：data/ai-auto.json（界面上的「自动」按钮读写它）；默认开。
+ */
+const AI_AUTO_MIN_GAP_MS = 10 * 60 * 1000;
+
+function aiAutoState() {
+  const r = readJson(path.join(PATHS.data, 'ai-auto.json'));
+  return r && typeof r.enabled === 'boolean' ? r.enabled : true;
+}
+
+function aiAutoSetEnabled(enabled) {
+  writeJson(path.join(PATHS.data, 'ai-auto.json'), { enabled: !!enabled });
+  return !!enabled;
+}
+
+function aiAutoMem() {
+  return globalThis.__WB_AI_AUTO || (globalThis.__WB_AI_AUTO = { seen: {}, lastRun: {} });
+}
+
+/** 一轮巡检：比对每个场景会话的 running 跳变，一轮收尾就自动派一次总结。 */
+async function aiAutoTick() {
+  const mem = aiAutoMem();
+  if (!aiAutoState()) return { ok: true, enabled: false, dispatched: [] };
+  const cookie = (readJson(path.join(PATHS.data, 'engine-cookie.json')) || {}).cookie || '';
+  if (!cookie) return { ok: true, skipped: '还没有引擎 cookie' };
+
+  const out = await rpc('session/list', { _request: {} }, cookie);
+  if (!out.ok) return { ok: true, skipped: '引擎没应答（可能未认证）' };
+  const sessions = normalizeSessions(out.json && out.json.result && out.json.result.value);
+
+  const dispatched = [];
+  for (const sc of loadScenes()) {
+    const panel = (sc.panels || []).find((p2) => p2.type === 'harness' && p2.sessionId);
+    if (!panel) continue;
+    const s = sessions.find((x) => x.sessionId === panel.sessionId);
+    if (!s) continue;
+    const seen = mem.seen[panel.sessionId];
+    mem.seen[panel.sessionId] = s.running;
+    if (seen === undefined) continue;              // 首次见到只记状态（避免启动时派单雨）
+    if (!(seen === true && s.running === false)) continue;   // 只认「一轮收尾」这个跳变
+    const last = mem.lastRun[sc.id] || 0;
+    if (Date.now() - last < AI_AUTO_MIN_GAP_MS) continue;
+    mem.lastRun[sc.id] = Date.now();
+    try {
+      const r = await sceneAiRefreshCore(sc.id, sc, cookie, 'auto');
+      if (r.ok) dispatched.push({ scene: sc.id, hash: r.hash });
+    } catch (e) { /* 单个场景失败不影响整体巡检 */ }
+  }
+  return { ok: true, enabled: true, dispatched };
+}
+
+/** 供 index.js 的巡检定时器调用（长生命周期的那一份模块实例）。 */
+export { aiAutoTick };
+
+/** 借请求节流巡检：20s 最多一次，fire-and-forget，不阻塞请求。 */
+function aiAutoTickSoon() {
+  const mem = aiAutoMem();
+  const now = Date.now();
+  if (now - (mem.lastTick || 0) < 20000) return;
+  mem.lastTick = now;
+  Promise.resolve(aiAutoTick()).catch(() => { /* 引擎没应答就算了 */ });
 }
 
 /* ── 待办板写入（分诊用） ─────────────────────────────────────── */
@@ -808,6 +1147,11 @@ export async function handleRequest(req, res) {
   // 浏览器手上的引擎 cookie 是最新的（引擎重启过就会换）⇒ 先把它记下来。
   // 后面的体检/派单等要直连引擎的接口就靠这份（存的 cookie 可能是旧的 ⇒ 401）。
   cookieOf(req);
+
+  // 「AI 自动总结」巡检：借每个请求的机会节流跑一次（20s 一次，不阻塞请求）。
+  //   index.js 的定时器要等插件重载才生效；这个让它在**当前进程**里立刻就能跑。
+  //   两边共用同一份 globalThis 去抖 ⇒ 不会重复派。
+  aiAutoTickSoon();
 
   try {
     // ── 引擎代理：AI 面板内嵌引擎界面 ─────────────────────────────
@@ -1753,6 +2097,29 @@ export async function handleRequest(req, res) {
         }
       }
       sendJson(res, 200, { ok: true, sessionId, title, bound, cwd });
+      return;
+    }
+
+    // ── AI 自动总结：收素材 → 派给场景常驻 AI → 让它重写 §〇 当前交接 ──
+    if (p === '/api/scene/ai-refresh' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      await handleSceneAiRefresh(req, res, body);
+      return;
+    }
+    // ── AI 自动整理目录：收素材 → 派给场景常驻 AI → 归类归档 ──────
+    if (p === '/api/scene/ai-tidy' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      await handleSceneAiTidy(req, res, body);
+      return;
+    }
+    // ── AI 自动总结的开关（「自动」按钮读写它） ──────────────────
+    if (p === '/api/ai-auto' && req.method === 'GET') {
+      sendJson(res, 200, { ok: true, enabled: aiAutoState() });
+      return;
+    }
+    if (p === '/api/ai-auto' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      sendJson(res, 200, { ok: true, enabled: aiAutoSetEnabled(body.enabled) });
       return;
     }
 

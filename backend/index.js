@@ -155,10 +155,19 @@ export function apply(ctx, config = {}) {
   const disposeRoute = ctx.webServer.register({ kind: 'prefix', path: mount, handler });
 
   // 面板代理端口：每个 AI 面板一个独立 origin（详见文件头）
+  // 顺便挂「AI 自动总结」的巡检定时器：常驻会话每跑完一轮 ⇒ 自动派单刷新 §〇。
+  // ⚠ 用**这一份**长生命周期的 wb.srv —— 定时器里再 loadWorkbench 会越积越多模块实例。
   ctx.effect(() => {
     let stop = () => {};
     loadWorkbench(root).then((wb) => {
       wb.srv.startPanelServers();
+      if (typeof wb.srv.aiAutoTick === 'function') {
+        const timer = setInterval(() => {
+          Promise.resolve(wb.srv.aiAutoTick()).catch(() => { /* 引擎没应答就算了 */ });
+        }, 20000);
+        stop = () => clearInterval(timer);
+        ctx.logger?.info?.('AI 自动总结巡检已挂上（20s 一轮）');
+      }
     }).catch((err) => {
       ctx.logger?.warn?.('工作台面板端口起不来：' + (err && err.message ? err.message : String(err)));
     });
