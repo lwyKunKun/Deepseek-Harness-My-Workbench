@@ -106,7 +106,8 @@ async function doctorScene(sceneId) {
     check('本场景越界', rep.violations.length === 0,
       rep.violations.length
         ? rep.violations.length + ' 次越界：' + rep.violations.slice(0, 3).map((v) => v.path).join('；')
-        : '扫了 ' + rep.scanned + ' 个会话 / ' + rep.touches.length + ' 次写入，0 次越界');
+        : '扫了 ' + rep.scanned + ' 个会话 / ' + rep.touches.length + ' 次写入，0 次越界'
+          + ((rep.ratified || []).length ? '（另有 ' + rep.ratified.length + ' 次机主已追认的历史写入）' : ''));
   }
 
   // ⑤ 本场景写痕撞车（丢行才算红）
@@ -338,7 +339,8 @@ async function doctorGlobal() {
         ? rep.violations.length + ' 次越界（' + summary + '）：'
           + rep.violations.slice(0, 3).map((v) => v.scene + '→' + v.path).join('；')
           + ' —— 路径已归一；剩的是会话日志里真写过别人的 C/E 档'
-        : '扫了 ' + rep.scanned + ' 个会话 / ' + rep.touches.length + ' 次写入，0 次越界');
+        : '扫了 ' + rep.scanned + ' 个会话 / ' + rep.touches.length + ' 次写入，0 次越界'
+          + ((rep.ratified || []).length ? '（另有 ' + rep.ratified.length + ' 次机主已追认的历史写入）' : ''));
   }
 
   // ⑭ 越界审计自测

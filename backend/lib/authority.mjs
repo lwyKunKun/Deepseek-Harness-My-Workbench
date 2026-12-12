@@ -648,13 +648,19 @@ export function resolveAuditTarget(rawPath, sceneId, territory) {
  * @param {object} opts
  * @param {Array}  opts.sessions [{sessionId, scene}]
  * @param {string} opts.dshHome 引擎数据目录
+ *
+ * 追认（territory.json 顶层 ratified.bySeq = { 会话id: 截止 seq }）：
+ *   机主事后批准的历史写入降级成 ratified 记录，不算越界；
+ *   截止线之后的新事件 seq 更大，照常判 —— 追认挡历史，不挡将来。
  */
 export function audit(opts = {}) {
   const t = loadTerritory();
+  const ratifiedBySeq = (t.ratified && t.ratified.bySeq) || {};
   const dshHome = opts.dshHome || path.join(process.env.HOME || '', '.dsh');
   const sessionsRoot = path.join(dshHome, 'sessions');
   const violations = [];
   const warnings = [];
+  const ratified = [];
   const touches = [];
 
   if (!fs.existsSync(sessionsRoot)) return { violations, touches, scanned: 0, note: '找不到引擎会话目录' };
@@ -728,7 +734,7 @@ export function audit(opts = {}) {
           warnings.push({ scene: s.scene, path: shown, tier: v.tier, why: v.why });
         }
         if (!v.allowed) {
-          violations.push({
+          const rec = {
             scene: s.scene,
             sessionId: s.sessionId,
             tool,
@@ -737,10 +743,17 @@ export function audit(opts = {}) {
             owner: v.owner,
             why: v.why,
             at: ev.seq,
-          });
+          };
+          // 机主追认过这条截止线之前的历史 ⇒ 记档不算越界
+          if (ev.seq <= Number(ratifiedBySeq[s.sessionId] || 0)) {
+            rec.why = '机主已追认的历史写入';
+            ratified.push(rec);
+          } else {
+            violations.push(rec);
+          }
         }
       }
     }
   }
-  return { violations, warnings, touches, scanned, ruleOwner: t.ruleOwner };
+  return { violations, warnings, ratified, touches, scanned, ruleOwner: t.ruleOwner };
 }
