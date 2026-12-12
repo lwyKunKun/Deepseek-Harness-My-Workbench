@@ -2989,10 +2989,25 @@ PANELS.constitution = function (body, meta, head) {
 /* ── 15. indexmap：索引（场景索引 + 资产索引） ───────────────────── */
 PANELS.indexmap = function (body, meta, head) {
   var acts = wbHeadActs(head, meta.id);
+  var sceneId = meta.scene || meta.scenario || '';
   var box = wbEl('div', 'idx-box');
   body.appendChild(box);
+  // 场景详情页默认只看本场景（数据层索引.md 仍是全局的，AI 不受影响）；
+  //   工作台桌面没有场景上下文 ⇒ 一直看全部。
+  var mine = !!sceneId;
+  var headBtn = null;
+  if (sceneId) {
+    headBtn = wbHeadButton(head, mine ? '本场景' : '全部',
+      mine ? '只看本场景的资产（点开看全部）' : '看全部场景的资产（点开只看本场景）', function () {
+        mine = !mine;
+        headBtn.textContent = mine ? '本场景' : '全部';
+        headBtn.title = mine ? '只看本场景的资产（点开看全部）' : '看全部场景的资产（点开只看本场景）';
+        load();
+      });
+  }
   function load() {
-    wbApi('GET', '/api/index').then(function (r) {
+    var q = (mine && sceneId) ? ('?scene=' + encodeURIComponent(sceneId)) : '';
+    wbApi('GET', '/api/index' + q).then(function (r) {
       if (!r || !r.ok) { box.textContent = '读不到索引'; return; }
       box.innerHTML = '';
       var groups = {};

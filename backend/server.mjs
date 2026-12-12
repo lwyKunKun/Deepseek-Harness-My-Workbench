@@ -2459,7 +2459,14 @@ export async function handleRequest(req, res) {
     if (p === '/api/index' && req.method === 'GET') {
       const rows = buildIndexRows();
       writeIndexFile(rows);
-      sendJson(res, 200, { ok: true, text: readShared(mem.INDEX_FILE), rows });
+      // ?scene= ⇒ 场景详情页的索引面板只要：本场景那行 + 本场景的资产 + 共享资产。
+      //   全量表照常落盘（AI 读的索引.md 不受影响），只滤接口返回。
+      //   场景 id 不存在 ⇒ 退回全量（别让面板白屏）。
+      const sceneQ = (url.searchParams.get('scene') || '').trim();
+      const shown = (sceneQ && getScene(sceneQ))
+        ? rows.filter((r) => r.kind === '共享' || r.key === sceneQ || r.key.startsWith(sceneQ + '/'))
+        : rows;
+      sendJson(res, 200, { ok: true, text: readShared(mem.INDEX_FILE), rows: shown });
       return;
     }
     if (p === '/api/index' && req.method === 'POST') {
