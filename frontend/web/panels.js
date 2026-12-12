@@ -776,6 +776,280 @@ PANELS.todo = function (body, meta, head) {
   return function () { /* 无定时器 */ };
 };
 
+/* ── 3c. ideas：想法库（分页表格：序号 / 日期 / 想法 / 标签 / 状态 / AI建议）──
+ * 只有「零散想法」这类声明了 ideas 面板的场景挂（场景 json 的 extraPanels）。
+ * 数据在 backend/memory/<场景>/想法库.json；「要建议」= 派单给场景 AI，
+ * 它把建议 POST 回 /api/ideas/advice ⇒ 有等待中的行就自动轮询刷新。
+ */
+PANELS.ideas = function (body, meta, head) {
+  var acts = wbHeadActs(head, meta.id);
+  var scene = meta.scenario;
+  var st = { page: 1, size: 10, q: '', status: '', poll: null };
+  var STATUSES = ['新想法', '跟进中', '已转交', '放弃'];
+
+  wbHeadButton(head, '刷新', '重新拉一遍想法', function () { load(); });
+  /* 导出：按当前筛选写 Markdown 表（复制到剪贴板 + 落盘场景记忆目录） */
+  wbHeadButton(head, '导出 MD', '把当前筛选结果导成 Markdown 表（复制 + 写文件）', function () {
+    exportMd();
+  });
+
+  /* 新增行：一段想法 + 可选标签 */
+  var addBox = wbEl('div', 'ideas-add');
+  var ta = wbEl('textarea', 'ideas-add-text');
+  ta.placeholder = '记一条想法（Ctrl+Enter 添加）';
+  ta.rows = 2;
+  var side = wbEl('div', 'ideas-add-side');
+  var tagIn = wbEl('input', 'ideas-add-tags');
+  tagIn.placeholder = '标签（逗号分隔）';
+  var addBtn = wbEl('button', 'panel-btn solid', '添加');
+  addBtn.title = '把这条想法记进表里';
+  side.appendChild(tagIn); side.appendChild(addBtn);
+  addBox.appendChild(ta); addBox.appendChild(side);
+  body.appendChild(addBox);
+
+  function submitAdd() {
+    var text = ta.value.trim();
+    if (!text) { wbToast('想法正文不能空', true); return; }
+    addBtn.disabled = true;
+    wbApi('POST', '/api/ideas/add', { scene: scene, text: text, tags: tagIn.value })
+      .then(function (r) {
+        addBtn.disabled = false;
+        if (!r || !r.ok) { wbToast('没记上：' + ((r && r.error) || '未知'), true); return; }
+        ta.value = ''; tagIn.value = '';
+        st.page = 1;
+        load();
+        wbToast('记下了 · #' + r.row.id);
+      });
+  }
+  addBtn.addEventListener('click', submitAdd);
+  ta.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitAdd(); }
+  });
+
+  /* 过滤行：关键词 + 状态 + 每页条数 */
+  var bar = wbEl('div', 'ideas-filter');
+  var qIn = wbEl('input', 'ideas-filter-q');
+  qIn.placeholder = '搜想法 / 标签 / 建议…';
+  var stSel = document.createElement('select');
+  stSel.className = 'ideas-filter-st';
+  ['全部'].concat(STATUSES).forEach(function (s) {
+    var o = document.createElement('option');
+    o.value = s === '全部' ? '' : s;
+    o.textContent = s;
+    stSel.appendChild(o);
+  });
+  var sizeSel = document.createElement('select');
+  sizeSel.className = 'ideas-filter-st';
+  sizeSel.title = '每页几条';
+  [10, 20, 50].forEach(function (n) {
+    var o = document.createElement('option');
+    o.value = String(n);
+    o.textContent = n + ' 条/页';
+    sizeSel.appendChild(o);
+  });
+  bar.appendChild(qIn); bar.appendChild(stSel); bar.appendChild(sizeSel);
+  body.appendChild(bar);
+  var qTimer = null;
+  qIn.addEventListener('input', function () {
+    if (qTimer) clearTimeout(qTimer);
+    qTimer = setTimeout(function () { st.q = qIn.value.trim(); st.page = 1; load(); }, 300);
+  });
+  stSel.addEventListener('change', function () { st.status = stSel.value; st.page = 1; load(); });
+  sizeSel.addEventListener('change', function () { st.size = Number(sizeSel.value) || 10; st.page = 1; load(); });
+
+  /* 表格 */
+  var tbl = document.createElement('table');
+  tbl.className = 'ideas-tbl';
+  var thead = document.createElement('thead');
+  var trh = document.createElement('tr');
+  ['序号', '日期', '想法', '标签', '状态', 'AI建议', ''].forEach(function (h) {
+    var th = document.createElement('th');
+    th.textContent = h;
+    trh.appendChild(th);
+  });
+  thead.appendChild(trh);
+  tbl.appendChild(thead);
+  var tbody = document.createElement('tbody');
+  tbl.appendChild(tbody);
+  body.appendChild(tbl);
+  var pager = wbEl('div', 'ideas-pager');
+  var prev = wbEl('button', 'panel-btn', '‹ 上一页');
+  var info = wbEl('span', 'ideas-pager-info', '…');
+  var next = wbEl('button', 'panel-btn', '下一页 ›');
+  pager.appendChild(prev); pager.appendChild(info); pager.appendChild(next);
+  body.appendChild(pager);
+  prev.addEventListener('click', function () { if (st.page > 1) { st.page--; load(); } });
+  next.addEventListener('click', function () { if (st.page < st.pages) { st.page++; load(); } });
+
+  function statusChip(row) {
+    var sel = document.createElement('select');
+    sel.className = 'ideas-st s' + STATUSES.indexOf(row.status);
+    sel.title = '点开换状态';
+    STATUSES.forEach(function (s) {
+      var o = document.createElement('option');
+      o.value = s; o.textContent = s;
+      sel.appendChild(o);
+    });
+    sel.value = row.status;
+    sel.addEventListener('change', function () {
+      wbApi('POST', '/api/ideas/update', { scene: scene, id: row.id, status: sel.value })
+        .then(function (r) { load(); if (!r || !r.ok) wbToast('没改成：' + ((r && r.error) || ''), true); });
+    });
+    return sel;
+  }
+
+  function askAdvice(row) {
+    wbApi('POST', '/api/ideas/ask', { scene: scene, id: row.id })
+      .then(function (r) {
+        if (!r || !r.ok) { wbToast('派单没成：' + ((r && r.error) || '未知'), true); load(); return; }
+        wbToast('已派给场景 AI · 建议回来自己填上');
+        load();
+      });
+  }
+
+  function editRow(row) {
+    wbDialog({
+      title: '改想法 #' + row.id,
+      fields: [
+        { key: 'text', label: '想法', type: 'textarea', rows: 3, value: row.text },
+        { key: 'tags', label: '标签（逗号分隔）', type: 'text', value: (row.tags || []).join('、') },
+        { key: 'status', label: '状态', type: 'select', options: STATUSES, value: row.status },
+      ],
+      submitText: '改好了',
+      validate: function (v) { return String(v.text || '').trim() ? '' : '想法正文不能空'; },
+      onSubmit: function (v) {
+        return wbApi('POST', '/api/ideas/update', { scene: scene, id: row.id, text: v.text, tags: v.tags, status: v.status })
+          .then(function (r) {
+            if (!r || !r.ok) throw new Error((r && r.error) || '没改成');
+            load();
+            return { ok: true };
+          });
+      },
+    });
+  }
+
+  function delRow(row) {
+    var full = String(row.text);
+    wbDialog({
+      title: '删掉想法 #' + row.id + '？',
+      desc: full.slice(0, 80) + (full.length > 80 ? '…' : '') + '\n删掉会进回收站（backend/data/trash/ideas/），能捞回来。',
+      submitText: '删掉',
+      onSubmit: function () {
+        return wbApi('POST', '/api/ideas/delete', { scene: scene, id: row.id })
+          .then(function (r) {
+            if (!r || !r.ok) throw new Error((r && r.error) || '没删成');
+            load();
+            return { ok: true };
+          });
+      },
+    });
+  }
+
+  /** 当前筛选 → Markdown：先落盘，再尽量复制到剪贴板；复制失败就退回下载 .md。 */
+  function exportMd() {
+    wbApi('POST', '/api/ideas/export', { scene: scene, q: st.q, status: st.status })
+      .then(function (r) {
+        if (!r || !r.ok) { wbToast('导不出：' + ((r && r.error) || '未知'), true); return; }
+        var md = String(r.markdown || '');
+        var done = function (how) {
+          wbToast('已导出 ' + r.count + ' 条 → ' + (r.rel || r.path) + (how ? ' · ' + how : ''));
+        };
+        if (!md) { done(''); return; }
+        // 优先剪贴板（贴到别处最省事）；不行再下文件
+        var copyP = (navigator.clipboard && navigator.clipboard.writeText)
+          ? navigator.clipboard.writeText(md)
+          : Promise.reject(new Error('no clipboard'));
+        copyP.then(function () { done('已复制'); }).catch(function () {
+          try {
+            var blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = '想法库导出.md';
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 800);
+            done('已下载');
+          } catch (e) {
+            done('文件已写（剪贴板/下载都没成）');
+          }
+        });
+      })
+      .catch(function (e) { wbToast('导不出：' + ((e && e.message) || e), true); });
+  }
+
+  function renderRows(rows) {
+    tbody.innerHTML = '';
+    if (!rows.length) {
+      var tr = document.createElement('tr');
+      var td = document.createElement('td');
+      td.colSpan = 7;
+      td.className = 'ideas-empty';
+      td.textContent = (st.q || st.status) ? '没有匹配的想法' : '还没有想法 —— 上面记一条';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    rows.forEach(function (row) {
+      var tr = document.createElement('tr');
+      var tdIdx = wbEl('td', 'ideas-idx', '#' + row.id);
+      var tdDate = wbEl('td', 'ideas-date', row.date);
+      var tdText = wbEl('td', 'ideas-text', row.text);
+      var tdTags = wbEl('td', 'ideas-tags');
+      (row.tags || []).forEach(function (t) { tdTags.appendChild(wbEl('span', 'ideas-tag', t)); });
+      var tdSt = document.createElement('td');
+      tdSt.appendChild(statusChip(row));
+      var tdAdv = document.createElement('td');
+      tdAdv.className = 'ideas-adv';
+      if (row.advice) {
+        tdAdv.appendChild(wbEl('div', 'ideas-advice', row.advice));
+      } else if (row.advicePending) {
+        var p = wbEl('div', 'ideas-advice pending', '⏳ 已派给 AI，等它交卷…');
+        if (row.pendingAt && (Date.now() - row.pendingAt > 40 * 60 * 1000)) {
+          p.textContent = '⏳ 派出去 40 分钟了还没回 —— 点「要建议」再催一次';
+        }
+        tdAdv.appendChild(p);
+      } else {
+        var ask = wbEl('button', 'panel-btn', '要建议');
+        ask.title = '派给场景 AI，让它给这条想法出建议';
+        ask.addEventListener('click', function () { askAdvice(row); });
+        tdAdv.appendChild(ask);
+      }
+      var tdActs = document.createElement('td');
+      tdActs.className = 'ideas-acts';
+      var edit = wbEl('button', 'panel-btn', '改');
+      edit.addEventListener('click', function () { editRow(row); });
+      var del = wbEl('button', 'panel-btn', '删');
+      del.addEventListener('click', function () { delRow(row); });
+      tdActs.appendChild(edit); tdActs.appendChild(del);
+      tr.appendChild(tdIdx); tr.appendChild(tdDate); tr.appendChild(tdText);
+      tr.appendChild(tdTags); tr.appendChild(tdSt); tr.appendChild(tdAdv); tr.appendChild(tdActs);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function load() {
+    var url = '/api/ideas/list?scene=' + encodeURIComponent(scene)
+      + '&page=' + st.page + '&size=' + st.size
+      + '&q=' + encodeURIComponent(st.q) + '&status=' + encodeURIComponent(st.status);
+    return wbApi('GET', url).then(function (r) {
+      if (!r || !r.ok) { acts.diag.textContent = '读不了想法库'; return; }
+      st.page = r.page;
+      st.pages = r.pages;
+      renderRows(r.rows || []);
+      info.textContent = '第 ' + r.page + ' / ' + r.pages + ' 页 · 共 ' + r.total + ' 条';
+      acts.diag.textContent = '共 ' + r.total + ' 条';
+      prev.disabled = r.page <= 1;
+      next.disabled = r.page >= r.pages;
+      // 有在等的建议 ⇒ 十秒自己刷一次（AI 交卷不用手动刷新）
+      var waiting = (r.rows || []).some(function (row) { return row.advicePending; });
+      if (waiting && !st.poll) st.poll = setInterval(load, 10000);
+      if (!waiting && st.poll) { clearInterval(st.poll); st.poll = null; }
+    });
+  }
+  load();
+  return function () { if (st.poll) { clearInterval(st.poll); st.poll = null; } };
+};
+
 /* ── 4. links：网址清单 ─────────────────────────────────────────── */
 PANELS.links = function (body, meta, head) {
   var acts = wbHeadActs(head, meta.id);
@@ -830,10 +1104,16 @@ PANELS.file = function (body, meta, head) {
   function preview(row) {
     wbApi('GET', '/api/fs/read?path=' + encodeURIComponent(row.path)).then(function (r) {
       if (!r || !r.ok) { wbToast('读不了：' + (r && r.error), true); return; }
-      var pre = wbEl('pre', 'file-preview', r.text);
       var old = body.querySelector('.file-preview');
       if (old) old.remove();
-      body.appendChild(pre);
+      var box = wbEl('div', 'file-preview');
+      body.appendChild(box);
+      if (typeof window.wbFillPreview === 'function') {
+        wbFillPreview(box, r, row.name, { size: 'inline' });
+      } else {
+        // 兜底：app.js 还没加载时至少别空白
+        box.textContent = r.pdf ? '（PDF，请刷新页面后再点）' : String(r.text || (r.binary ? '（二进制）' : ''));
+      }
     });
   }
   refresh();
@@ -1548,8 +1828,8 @@ PANELS.project = function (body, meta, head) {
   });
   tools.appendChild(tidy);
 
-  /* ── 面包屑 + 搜索（深目录一层层点太费劲 ⇒ 加这两个） ────────── */
-  var crumb = wbEl('div', 'proj-crumb');
+  /* ── 搜索（深目录一层层点太费劲） ──────────────────────────────── */
+  // 以前有条「Users › … › 2026」面包屑：点了只是重载树，跟左侧树重复，占地方还容易误导，已撤。
   var searchBox = wbEl('div', 'proj-search');
   var searchInput = wbEl('input', 'ft-search');
   searchInput.type = 'search';
@@ -1559,7 +1839,6 @@ PANELS.project = function (body, meta, head) {
   searchBox.appendChild(searchRes);
 
   var list = wbEl('div', 'proj-list ftree');
-  wrap.appendChild(crumb);
   wrap.appendChild(searchBox);
   wrap.appendChild(list);
 
@@ -1679,39 +1958,6 @@ PANELS.project = function (body, meta, head) {
       rowsByPath[k].classList.toggle('sel', k === selected);
     });
     selTip.textContent = !selected ? '' : (selected === treeRoot ? '落点：根目录' : '落点：' + selected);
-    renderCrumb();
-  }
-
-  /** 面包屑：当前树根 + 选中的目录。
-   *  点一段 ⇒ 以它为根重新看（比一层层点开快）。 */
-  function renderCrumb() {
-    if (!crumb) return;
-    crumb.innerHTML = '';
-    var cur = selected || treeRoot || '';
-    var segs = cur.split('/').filter(Boolean);
-    var baseSegs = (base || '').split('/').filter(Boolean);
-    // 项目目录之前的那几段没意义（都是 /Users/…），不显示
-    var start = 0;
-    for (var i = 0; i < baseSegs.length; i++) {
-      if (segs[i] === baseSegs[i]) start = i + 1; else break;
-    }
-    crumb.appendChild(wbEl('span', 'crumb-sep', '／'));
-    if (!segs.length) {
-      crumb.appendChild(wbEl('span', 'crumb-dim', '（还没绑目录）'));
-      return;
-    }
-    var acc = '';
-    segs.forEach(function (seg, i) {
-      acc += '/' + seg;
-      var inBase = i < start;
-      var b = wbEl('button', 'crumb' + (i === segs.length - 1 ? ' on' : ''), seg);
-      b.title = acc + (inBase ? '（项目目录）' : '');
-      b.addEventListener('click', function () {
-        if (inBase) { load(); return; }      // 回到项目目录根
-        loadTree(acc);                       // 以它为根看
-      });
-      crumb.appendChild(b);
-    });
   }
 
   /** 按文件名搜（整个项目底下）。命中目录 ⇒ 以它为根看；命中文件 ⇒ 预览。 */
@@ -1982,28 +2228,22 @@ PANELS.project = function (body, meta, head) {
     box.textContent = '读 ' + name + ' …';
     wbApi('GET', '/api/fs/read?path=' + encodeURIComponent(p)).then(function (r) {
       if (!r || !r.ok) { box.textContent = '读不了：' + (r && r.error || '未知'); return; }
-      var head = '── ' + name + '（' + sizeText(r.size) + '）──';
-      if (r.dataUrl) {                    // 图片：画真图，不再把字节硬解成乱码
-        box.textContent = head;
+      box.textContent = '';
+      if (typeof window.wbFillPreview === 'function') {
+        wbFillPreview(box, r, name, { size: 'inline' });
+      } else if (r.dataUrl) {
+        // 兜底：只有图
+        box.textContent = '── ' + name + ' ──';
         var img = wbEl('img', 'ftree-img');
         img.src = r.dataUrl;
-        img.alt = name;
-        img.title = '点击放大';
-        img.addEventListener('click', function () { wbLightbox(r.dataUrl, name); });
         box.appendChild(img);
-        box.scrollTop = 0;
-        return;
+      } else if (r.pdf) {
+        box.textContent = '── ' + name + ' ──\n（PDF，请刷新页面后重试预览）';
+      } else if (r.binary) {
+        box.textContent = '── ' + name + ' ──\n（二进制文件，不预览内容）';
+      } else {
+        box.textContent = '── ' + name + ' ──\n' + String(r.text || '').split('\n').slice(0, 200).join('\n');
       }
-      if (r.binary) {                     // 其他二进制：明确说不预览
-        box.textContent = head + '\n（二进制文件，不预览内容 —— 用对应的软件打开看）';
-        box.scrollTop = 0;
-        return;
-      }
-      var text = String(r.text || '');
-      var lines = text.split('\n');
-      var cut = lines.length > 200;
-      box.textContent = head + '\n'
-        + lines.slice(0, 200).join('\n') + (cut ? '\n…（后面还有，滚下去看）' : '');
       box.scrollTop = 0;
     });
   }
@@ -2776,21 +3016,24 @@ PANELS.indexmap = function (body, meta, head) {
   return function () { clearInterval(timer); };
 };
 
-/* ── 16. health：体检（这个场景的） ─────────────────────────────── */
+/* ── 16. health：体检（这个场景自己的） ──────────────────────────── */
 PANELS.health = function (body, meta, head) {
   var acts = wbHeadActs(head, meta.id);
+  var sceneId = meta.scene || meta.scenario || '';
   var box = wbEl('div', 'health-box');
   body.appendChild(box);
   function load() {
-    wbApi('GET', '/api/doctor').then(function (r) {
+    // ⚠ 带 scene= ⇒ 后端只跑本场景项（记忆 / 会话 / 越界 / 项目目录…）
+    //   全局项留给工作台桌面的「自检」按钮，别再糊在每个场景上。
+    var q = sceneId ? ('?scene=' + encodeURIComponent(sceneId)) : '';
+    wbApi('GET', '/api/doctor' + q).then(function (r) {
       // ⚠ 判据看**报告在不在**，不看 r.ok ——
       //   r.ok 的意思是「所有项都绿」，只要有一项红它就是 false。
       //   早先这里判的是 !r.ok ⇒ 只要有一项红，面板就只显示「体检跑不了」，
-      //   24 项报告全被吞掉 —— 想看体检的人恰恰看不到是哪一项坏了。
+      //   报告全被吞掉 —— 想看体检的人恰恰看不到是哪一项坏了。
       if (!r || !r.report || !Array.isArray(r.report.rows)) { box.textContent = '体检跑不了'; return; }
       var rows = r.report.rows || [];
       box.innerHTML = '';
-      var mine = rows.filter(function (x) { return x.name.indexOf('会话绑定') >= 0 || x.name.indexOf('记忆') >= 0; });
       rows.forEach(function (x) {
         var line = wbEl('div', 'health-row ' + (x.ok ? 'ok' : 'bad'));
         line.appendChild(wbEl('span', 'health-name', x.name));
@@ -2799,7 +3042,6 @@ PANELS.health = function (body, meta, head) {
       });
       var bad = rows.filter(function (x) { return !x.ok; }).length;
       acts.diag.textContent = rows.length + ' 项 · ' + (bad ? bad + ' 项要修' : '全绿');
-      void mine;
     }).catch(function (e) {
       box.innerHTML = '';
       box.appendChild(wbEl('div', 'todo-empty', '体检跑不了：' + ((e && e.message) || e)));

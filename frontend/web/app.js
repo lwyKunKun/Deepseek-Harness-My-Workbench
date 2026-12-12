@@ -957,10 +957,10 @@ function wbFilePreview(path, name) {
   meta.className = 'dialog-p';
   meta.textContent = path;
   card.appendChild(meta);
-  var pre = document.createElement('pre');
-  pre.className = 'dialog-pre';
-  pre.textContent = '读 ' + name + ' …';
-  card.appendChild(pre);
+  var body = document.createElement('div');
+  body.className = 'dialog-preview';
+  body.textContent = '读 ' + name + ' …';
+  card.appendChild(body);
   var actions = document.createElement('div');
   actions.className = 'dialog-actions';
   var close = document.createElement('button');
@@ -973,14 +973,97 @@ function wbFilePreview(path, name) {
   close.addEventListener('click', shut);
   overlay.addEventListener('click', function (e) { if (e.target === overlay) shut(); });
   api('GET', '/api/fs/read?path=' + encodeURIComponent(path)).then(function (r) {
-    if (!r || !r.ok) { pre.textContent = '读不了：' + (r && r.error || '未知'); return; }
-    var text = String(r.text || '');
-    if (text.indexOf('\u0000') >= 0) { pre.textContent = '（二进制文件，这儿看不了）'; return; }
-    var lines = text.split('\n');
-    pre.textContent = lines.slice(0, 500).join('\n')
-      + (lines.length > 500 ? '\n…（后面还有 ' + (lines.length - 500) + ' 行）' : '');
+    if (!r || !r.ok) { body.textContent = '读不了：' + (r && r.error || '未知'); return; }
+    body.textContent = '';
+    wbFillPreview(body, r, name, { size: 'dialog' });
   });
 }
+
+/**
+ * 把 /api/fs/read 的结果画进容器：图片 / PDF / 文本 / 其它二进制。
+ * opts.size: 'inline'（面板内小预览）| 'dialog'（弹窗）
+ * 返回值无意义；副作用 = 往 container 里塞 DOM。
+ */
+function wbFillPreview(container, r, name, opts) {
+  opts = opts || {};
+  var sizeHint = opts.size || 'inline';
+  var head = document.createElement('div');
+  head.className = 'preview-head';
+  head.textContent = '── ' + (name || '') + (r && r.size != null ? '（' + wbSizeText(r.size) + '）' : '') + ' ──';
+  container.appendChild(head);
+
+  // 图片
+  if (r && r.dataUrl && (r.image || String(r.dataUrl).indexOf('data:image/') === 0)) {
+    var img = document.createElement('img');
+    img.className = sizeHint === 'dialog' ? 'dialog-preview-img' : 'ftree-img';
+    img.src = r.dataUrl;
+    img.alt = name || '';
+    img.title = '点击放大查看（可缩放）';
+    img.addEventListener('click', function () { wbLightbox(r.dataUrl, name, 'image'); });
+    container.appendChild(img);
+    return;
+  }
+
+  // PDF：iframe 嵌浏览器自带阅读器；raw 直出比 base64 稳
+  if (r && r.pdf) {
+    var raw = wbUrl('/api/fs/raw?path=' + encodeURIComponent(r.path));
+    var tools = document.createElement('div');
+    tools.className = 'preview-tools';
+    var openBtn = document.createElement('button');
+    openBtn.className = 'chip';
+    openBtn.textContent = '放大看';
+    openBtn.title = '全屏预览这份 PDF';
+    openBtn.addEventListener('click', function () { wbLightbox(raw, name, 'pdf'); });
+    var newTab = document.createElement('a');
+    newTab.className = 'chip';
+    newTab.textContent = '新窗口';
+    newTab.href = raw;
+    newTab.target = '_blank';
+    newTab.rel = 'noreferrer noopener';
+    tools.appendChild(openBtn);
+    tools.appendChild(newTab);
+    container.appendChild(tools);
+    var frame = document.createElement('iframe');
+    frame.className = sizeHint === 'dialog' ? 'dialog-preview-pdf' : 'ftree-pdf';
+    frame.src = raw;
+    frame.title = name || 'PDF';
+    container.appendChild(frame);
+    return;
+  }
+
+  if (r && r.binary) {
+    var note = document.createElement('div');
+    note.className = 'preview-note';
+    note.textContent = '（二进制文件，不预览内容 —— 用对应的软件打开看）';
+    container.appendChild(note);
+    return;
+  }
+
+  var text = String((r && r.text) || '');
+  if (text.indexOf('\u0000') >= 0) {
+    var bin = document.createElement('div');
+    bin.className = 'preview-note';
+    bin.textContent = '（二进制文件，这儿看不了）';
+    container.appendChild(bin);
+    return;
+  }
+  var lines = text.split('\n');
+  var max = sizeHint === 'dialog' ? 500 : 200;
+  var pre = document.createElement('pre');
+  pre.className = sizeHint === 'dialog' ? 'dialog-pre' : 'preview-pre';
+  pre.textContent = lines.slice(0, max).join('\n')
+    + (lines.length > max ? '\n…（后面还有 ' + (lines.length - max) + ' 行）' : '');
+  container.appendChild(pre);
+}
+
+function wbSizeText(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(1) + ' MB';
+}
+window.wbFillPreview = wbFillPreview;
+window.wbSizeText = wbSizeText;
 
 /* ── 右键菜单的动作：改名 / 换分类 ──────────────────────────────── */
 /** 改分类名 ⇒ 该分类下所有场景的 category 都跟着改。 */
@@ -1415,14 +1498,20 @@ function renderSceneDetail(id) {
   // 项目目录：把真实磁盘上的文件夹挂到这个角色上（AI 在那儿写代码）
   //   w:2 —— 跨 col3/col4 两栏。窄条里放文件树，文件名全被截成「package-lo...」，
   //   翻深目录根本没法用 ⇒ 给它两栏的宽度（体检挪到左下角腾地方）。
-  layout.push({
-    id: id + '-proj',
-    title: '项目目录',
-    sub: '真实磁盘 · AI 在这儿写代码',
-    type: 'project',
-    col: 3, row: 4, w: 2, h: 3,
-    scene: id,
-  });
+  //   场景 json 写了 hideProjectPanel:true 就不挂（如「零散想法」—— 只有想法库，没有文件）。
+  if (!sc.hideProjectPanel) {
+    layout.push({
+      id: id + '-proj',
+      title: '项目目录',
+      sub: '真实磁盘 · AI 在这儿写代码',
+      type: 'project',
+      col: 3, row: 4, w: 2, h: 3,
+      scene: id,
+    });
+  }
+  // 场景专属面板（场景 json 的 extraPanels）：想法库这类不是每个角色都有的东西。
+  //   纯数据驱动 —— 面板本体在 panels.js 的 PANELS.<type>，这里只管摆进网格。
+  (sc.extraPanels || []).forEach(function (ep) { layout.push(ep); });
   // 书架：**只挂给声明了 books 型仓库的场景**（现在只有「阅读」）。
   //   ⛔ 别按 projectRoot 挂 —— LLM-wiki / 运动 绑的是同一个 Obsidian 库，
   //   按库挂 ⇒ 那些模块下也冒出书架（书架归阅读一个模块）。
@@ -1854,24 +1943,176 @@ function wbDialog(spec) {
 }
 window.wbDialog = wbDialog;
 
-/** 点图看大图：全屏遮罩居中一张，点哪儿（或 Esc）都关。
- *  预览框里那张太小看不清票据细节 ⇒ 放到全屏再看。 */
-function wbLightbox(src, title) {
-  var overlay = el('div', 'wb-lightbox');
-  var img = el('img', 'wb-lightbox-img');
-  img.src = src;
-  img.alt = title || '';
-  overlay.appendChild(img);
-  if (title) overlay.appendChild(el('div', 'wb-lightbox-cap', title));
+/** 点图看大图：全屏遮罩居中一张。
+ *  预览框里那张太小看不清票据细节 ⇒ 放到全屏再看；
+ *  图片支持放大 / 缩小 / 拖拽平移（物业费发票常用）。 */
+/**
+ * 全屏看大图 / PDF。
+ * @param {string} src  图片 dataUrl，或 PDF 的 raw URL
+ * @param {string} title
+ * @param {string} [kind]  'image' | 'pdf'；省略时按 src 猜
+ */
+function wbLightbox(src, title, kind) {
+  var isPdf = kind === 'pdf'
+    || (!kind && typeof src === 'string' && (
+      src.indexOf('application/pdf') >= 0
+      || /\.pdf(\?|#|$)/i.test(src)
+      || src.indexOf('/api/fs/raw') >= 0 && /\.pdf/i.test(title || '')
+    ));
+  var overlay = el('div', 'wb-lightbox' + (isPdf ? ' is-pdf' : ' is-image'));
+  var cleanups = [];
+
   function close() {
     if (!overlay.isConnected) return;
     overlay.remove();
     document.removeEventListener('keydown', onKey);
+    while (cleanups.length) {
+      try { cleanups.pop()(); } catch (err) { /* ignore */ }
+    }
   }
-  function onKey(e) { if (e.key === 'Escape') close(); }
-  overlay.addEventListener('click', close);
+  function onKey(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  }
+
+  if (isPdf) {
+    var frame = el('iframe', 'wb-lightbox-pdf');
+    frame.src = src;
+    frame.title = title || 'PDF';
+    overlay.appendChild(frame);
+    if (title) overlay.appendChild(el('div', 'wb-lightbox-cap', title));
+  } else {
+    wbLightboxImage(overlay, src, title, close, cleanups);
+  }
+
+  // PDF / 图片：只点遮罩空白处关（工具栏、图、iframe 都不关）
+  overlay.addEventListener('click', function (e) {
+    if (e.target === overlay) close();
+  });
   document.addEventListener('keydown', onKey);
   wbRoot().appendChild(overlay);
+}
+
+/**
+ * 图片 lightbox：缩放 + 拖拽。
+ * 按钮 / 滚轮 / + - 0 快捷键；拖图平移；Esc 或点遮罩 / 关闭按钮关。
+ * @param {Function} close  统一关窗（含清监听）
+ * @param {Function[]} cleanups  往里塞额外清理
+ */
+function wbLightboxImage(overlay, src, title, close, cleanups) {
+  var MIN = 0.25, MAX = 8, STEP = 1.25;
+  var scale = 1, tx = 0, ty = 0;
+  var dragging = false, moved = false, lastX = 0, lastY = 0;
+
+  var tools = el('div', 'wb-lightbox-tools');
+  var btnOut = el('button', 'chip wb-lb-btn', '缩小');
+  var btnIn = el('button', 'chip wb-lb-btn', '放大');
+  var btnReset = el('button', 'chip wb-lb-btn', '复位');
+  var pct = el('span', 'wb-lightbox-pct', '100%');
+  var btnClose = el('button', 'chip wb-lb-btn', '关闭');
+  btnOut.type = btnIn.type = btnReset.type = btnClose.type = 'button';
+  btnOut.title = '缩小（- 或滚轮）';
+  btnIn.title = '放大（+ 或滚轮）';
+  btnReset.title = '回到 100%（0）';
+  btnClose.title = '关闭（Esc）';
+  tools.appendChild(btnOut);
+  tools.appendChild(btnIn);
+  tools.appendChild(btnReset);
+  tools.appendChild(pct);
+  tools.appendChild(btnClose);
+  tools.addEventListener('click', function (e) { e.stopPropagation(); });
+
+  var stage = el('div', 'wb-lightbox-stage');
+  var img = el('img', 'wb-lightbox-img');
+  img.src = src;
+  img.alt = title || '';
+  img.draggable = false;
+  stage.appendChild(img);
+
+  overlay.appendChild(tools);
+  overlay.appendChild(stage);
+  if (title) overlay.appendChild(el('div', 'wb-lightbox-cap', title));
+
+  function apply() {
+    img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+    pct.textContent = Math.round(scale * 100) + '%';
+    stage.classList.toggle('is-zoomed', scale > 1.01);
+  }
+  function setScale(next) {
+    scale = Math.max(MIN, Math.min(MAX, next));
+    if (scale <= 1.01) { scale = 1; tx = 0; ty = 0; }
+    apply();
+  }
+  function zoomBy(factor) { setScale(scale * factor); }
+
+  btnIn.addEventListener('click', function (e) { e.stopPropagation(); zoomBy(STEP); });
+  btnOut.addEventListener('click', function (e) { e.stopPropagation(); zoomBy(1 / STEP); });
+  btnReset.addEventListener('click', function (e) {
+    e.stopPropagation();
+    scale = 1; tx = 0; ty = 0; apply();
+  });
+  btnClose.addEventListener('click', function (e) {
+    e.stopPropagation();
+    close();
+  });
+
+  stage.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    zoomBy(e.deltaY < 0 ? STEP : 1 / STEP);
+  }, { passive: false });
+
+  stage.addEventListener('pointerdown', function (e) {
+    if (e.button != null && e.button !== 0) return;
+    dragging = true;
+    moved = false;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    try { stage.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    stage.classList.add('is-dragging');
+  });
+  stage.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    var dx = e.clientX - lastX;
+    var dy = e.clientY - lastY;
+    if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    if (scale > 1 || moved) {
+      tx += dx;
+      ty += dy;
+      apply();
+    }
+  });
+  function endDrag(e) {
+    if (!dragging) return;
+    dragging = false;
+    stage.classList.remove('is-dragging');
+    try { if (e && e.pointerId != null) stage.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+  }
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  // 点图不关（要缩放/拖拽）；关窗用顶部「关闭」/ Esc / 点遮罩空白
+  stage.addEventListener('click', function (e) { e.stopPropagation(); });
+  // 双击：100% ↔ 200%
+  stage.addEventListener('dblclick', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (scale > 1.2) { scale = 1; tx = 0; ty = 0; apply(); }
+    else setScale(2);
+  });
+
+  function onImgKey(e) {
+    if (!overlay.isConnected) return;
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(STEP); }
+    else if (e.key === '-' || e.key === '_') { e.preventDefault(); zoomBy(1 / STEP); }
+    else if (e.key === '0') { e.preventDefault(); scale = 1; tx = 0; ty = 0; apply(); }
+  }
+  document.addEventListener('keydown', onImgKey);
+  cleanups.push(function () { document.removeEventListener('keydown', onImgKey); });
+
+  apply();
 }
 window.wbLightbox = wbLightbox;
 

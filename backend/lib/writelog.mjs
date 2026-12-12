@@ -20,7 +20,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS } from './config.mjs';
 import { indexSessions, readEvents, toolCalls, writeCalls, applyCall } from './sessionlog.mjs';
-import { resolveSceneId } from './authority.mjs';
+
+const STAMP = import.meta.url.includes('?') ? '?' + import.meta.url.split('?')[1] : '';
+const authority = await import('./authority.mjs' + STAMP);
+const { resolveSceneId, normalizeRel } = authority;
 
 /** 行指纹（内容哈希，忽略首尾空白与空行）。 */
 export function hash(s) {
@@ -280,8 +283,26 @@ export function saveClaims(claims) {
   fs.writeFileSync(CLAIM_FILE, JSON.stringify(claims, null, 2), 'utf8');
 }
 
+/** claims.json 的 key 统一成新布局相对路径；顺手清过期项。 */
+function normalizeClaimsMap(raw) {
+  const out = {};
+  const now = Date.now();
+  let dirty = false;
+  for (const [k, c] of Object.entries(raw || {})) {
+    if (!c) { dirty = true; continue; }
+    if (c.expires && now > c.expires) { dirty = true; continue; }
+    const nk = normalizeRel(k);
+    if (nk !== k) dirty = true;
+    // 同 key 新旧并存时留更新的
+    if (!out[nk] || (c.at || 0) >= (out[nk].at || 0)) out[nk] = c;
+  }
+  return { claims: out, dirty };
+}
+
 export function claimOf(rel, claims) {
-  const c = (claims || loadClaims())[rel];
+  const key = normalizeRel(rel);
+  const map = claims || loadClaims();
+  const c = map[key] || map[rel];
   if (!c) return null;
   if (c.expires && Date.now() > c.expires) return null;   // 过期了算没有
   return c;
@@ -289,11 +310,14 @@ export function claimOf(rel, claims) {
 
 /** 拿写入权。别人还持着 ⇒ 拿不到。 */
 export function takeClaim(rel, scene, ttlMs = CLAIM_TTL_MS) {
-  const claims = loadClaims();
+  const key = normalizeRel(rel);
+  const loaded = loadClaims();
+  const norm = normalizeClaimsMap(loaded);
+  const claims = norm.claims;
   // ⚠ 场景 id 和名字要归一（「调研」和 research 是同一个），
   //   否则同一个场景换个写法就拿不到自己的写入权。
   scene = resolveSceneId(scene);
-  const cur = claimOf(rel, claims);
+  const cur = claimOf(key, claims);
   if (cur && resolveSceneId(cur.scene) !== scene) {
     return {
       ok: false,
@@ -302,20 +326,28 @@ export function takeClaim(rel, scene, ttlMs = CLAIM_TTL_MS) {
         + Math.max(1, Math.round((cur.expires - Date.now()) / 60000)) + ' 分钟内有效）',
     };
   }
-  claims[rel] = { scene, at: Date.now(), expires: Date.now() + ttlMs };
+  claims[key] = { scene, at: Date.now(), expires: Date.now() + ttlMs };
+  // 清掉旧 key 残留
+  if (key !== rel && claims[rel]) delete claims[rel];
   saveClaims(claims);
-  return { ok: true, claim: claims[rel] };
+  return { ok: true, claim: claims[key] };
 }
 
 export function releaseClaim(rel, scene) {
-  const claims = loadClaims();
+  const key = normalizeRel(rel);
+  const loaded = loadClaims();
+  const norm = normalizeClaimsMap(loaded);
+  const claims = norm.claims;
   scene = resolveSceneId(scene);
-  const cur = claimOf(rel, claims);
+  const cur = claimOf(key, claims);
   if (cur && resolveSceneId(cur.scene) === scene) {
-    delete claims[rel];
+    delete claims[key];
+    if (claims[rel]) delete claims[rel];
     saveClaims(claims);
     return { ok: true };
   }
+  // 即便没释放成功，若做过 key 归一也落盘，避免旧 key 一直脏着
+  if (norm.dirty) saveClaims(claims);
   return { ok: false, reason: '这个文件的写入权不在你手上' };
 }
 

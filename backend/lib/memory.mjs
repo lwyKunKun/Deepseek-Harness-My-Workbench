@@ -265,7 +265,12 @@ export function sectionHandBody(scene, sectionKey) {
  */
 export function writeSection(scene, sectionKey, body, opts = {}) {
   const text = readMain(scene);
-  const def = { name: String(opts.name || '').trim() || (SECTIONS.find((s) => s.key === sectionKey) || {}).name || sectionKey };
+  // 自定义小节（不在 SECTIONS 里，如「§四 评判标准」）：没点名就沿用文件里已有的标题。
+  //   以前会退回成「## §四 §四」⇒ 在卡片里改一次，标题就没了。
+  //   标准小节不受影响：照旧用 SECTIONS 里的名字。
+  const std = SECTIONS.find((s) => s.key === sectionKey);
+  const own = std ? '' : (splitSections(text)[sectionKey] || {}).title;
+  const def = { name: String(opts.name || '').trim() || (std ? std.name : own) || sectionKey };
   // ⚠ 一节的正文里**不能有别的节标题** —— 粘进来一个「## §一」会造出第二段 §一，
   //   而「只有最后一段算数」⇒ 前面那段直接变成死字（还把体检的红线判成重复）。
   const incoming = String(body || '').split('\n')

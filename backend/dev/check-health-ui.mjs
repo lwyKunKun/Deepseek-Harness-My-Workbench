@@ -4,11 +4,11 @@
 // 跑法：node dev/check-health-ui.mjs [--scene reading] [--cdp 9402]
 //
 // 验三件事：
-//   ① 体检面板**列得出 24 项**（不是只显示一句「体检跑不了」）
+//   ① 体检面板**列得出本场景项**（不是只显示一句「体检跑不了」）
 //   ② 红项标红、而且看得到是哪一项坏了
 //   ③ 面板小字说清「几项要修」
 //
-// ⚠ 体检是全局的（24 项），不是只查这一个场景 —— 这里借一个场景的面板看它。
+// ⚠ 2026-12-12 起：场景详情的体检是**场景级**（约 8 项），全局 24 项留给桌面「自检」。
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -156,7 +156,7 @@ try {
     };
   })()`);
   ok(panel.found, '场景详情里有「体检」面板', JSON.stringify(panel.panels || panel));
-  ok(panel.rows >= 20, '体检面板列出了全部项（不是一句「跑不了」）', '行数=' + panel.rows + '｜' + panel.text);
+  ok(panel.rows >= 6 && panel.rows <= 12, '体检面板列出本场景项（场景级，不是全局 24 项）', '行数=' + panel.rows + '｜' + panel.text);
   ok(panel.bad === (panel.badDetail || []).length, '红项标红了', JSON.stringify(panel.badDetail));
   ok(/项/.test(panel.diag || ''), '小字说清几项要修', panel.diag);
   if ((panel.badDetail || []).length) {

@@ -20,18 +20,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { PATHS, SERVER, ENGINE, PANEL_PORT, ensureDirs, readJson, writeJson } from './lib/config.mjs';
-import { loadScenes, getScene, resolveScene } from './lib/scenes.mjs';
 import { allCategories, saveCategories } from './lib/categories.mjs';
 import { proxyHttp, proxyUpgrade, probe, exchangeToken, rpc } from './lib/engine.mjs';
 import * as dispatch from './lib/dispatch.mjs';
 import * as loadGate from './lib/loadgate.mjs';
 import * as gpu from './lib/gpu.mjs';
-import * as authority from './lib/authority.mjs';
 import * as triage from './lib/triage.mjs';
-import * as writelog from './lib/writelog.mjs';
 import * as dashboard from './lib/dashboard.mjs';
-import * as doctor from './lib/doctor.mjs';
-import * as writeapi from './lib/writeapi.mjs';
 import * as panelPorts from './lib/panelports.mjs';
 import { findWorkspace } from './lib/dsh-cli.mjs';
 
@@ -51,6 +46,17 @@ const mem = await import('./lib/memory.mjs' + STAMP);
 const vault = await import('./lib/vault.mjs' + STAMP);
 // 派生器（项目信息的自动区）同理：改了 lib/derive.mjs 也要立刻生效
 const derive = await import('./lib/derive.mjs' + STAMP);
+// 场景表同理：normalizeScene 认场景 json 的新字段（hideProjectPanel / extraPanels）
+//   不然改了 scenes.mjs 要去插件管理器重启引擎才生效
+const scenesMod = await import('./lib/scenes.mjs' + STAMP);
+const { loadScenes, getScene, resolveScene } = scenesMod;
+// 想法库（零散想法那张分页表）同理
+const ideas = await import('./lib/ideas.mjs' + STAMP);
+// 体检 / 修改权 / 写痕：路径归一与场景级体检也要跟戳，不然改完仍报旧的 web/、调研 锁
+const authority = await import('./lib/authority.mjs' + STAMP);
+const writelog = await import('./lib/writelog.mjs' + STAMP);
+const writeapi = await import('./lib/writeapi.mjs' + STAMP);
+const doctor = await import('./lib/doctor.mjs' + STAMP);
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -63,7 +69,12 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp',
   '.ico': 'image/x-icon',
+  '.pdf': 'application/pdf',
   '.woff2': 'font/woff2',
 };
 
@@ -276,18 +287,23 @@ function handleFsList(res, dir) {
   sendJson(res, 200, { ok: true, dir: abs, rows });
 }
 
-/* 图片扩展名 ⇒ 预览成真图（base64 给前端）；常见二进制 ⇒ 明确不读文本；
+/* 图片扩展名 ⇒ 预览成真图（base64 给前端）；
+ * PDF ⇒ 标记 pdf，前端用 /api/fs/raw 嵌浏览器自带阅读器（物业费发票就是这种）；
+ * 常见二进制 ⇒ 明确不读文本；
  * 没认识的扩展名再探头 8KB 看 NUL 字节，防得住不带扩展名的二进制。
  * （以前一律 utf8 硬解，点开照片下面就是一屏乱码。） */
 const FS_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'svg', 'avif']);
 const FS_BINARY_EXTS = new Set([
-  'pdf', 'zip', 'gz', 'tar', 'rar', '7z', 'dmg', 'iso',
+  'zip', 'gz', 'tar', 'rar', '7z', 'dmg', 'iso',
   'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx',
   'mp3', 'mp4', 'mov', 'wav', 'flac', 'avi', 'mkv',
   'woff', 'woff2', 'ttf', 'otf', 'eot',
   'wasm', 'bin', 'exe', 'dll', 'so', 'dylib', 'class', 'o', 'a',
   'db', 'sqlite', 'sqlite3', 'pyc', 'jar',
 ]);
+const FS_READ_MAX = 2 * 1024 * 1024;       // 图片 / 文本预览上限
+const FS_PDF_MAX = 12 * 1024 * 1024;       // PDF 预览上限（发票偶有多页）
+const FS_RAW_MAX = 20 * 1024 * 1024;       // raw 直出上限
 
 function handleFsRead(res, p) {
   const abs = fsResolve(p || '');
@@ -296,16 +312,29 @@ function handleFsRead(res, p) {
   try { st = fs.statSync(abs); } catch (e) {
     sendJson(res, 404, { ok: false, error: '文件不存在' }); return;
   }
-  if (st.size > 2 * 1024 * 1024) { sendJson(res, 413, { ok: false, error: '文件太大（>2MB）' }); return; }
 
   const ext = path.extname(abs).slice(1).toLowerCase();
+
+  // PDF ⇒ 不塞 base64（iframe 用 raw 更稳，浏览器自带翻页/缩放）
+  if (ext === 'pdf') {
+    if (st.size > FS_PDF_MAX) {
+      sendJson(res, 413, { ok: false, error: 'PDF 太大（>' + Math.round(FS_PDF_MAX / 1024 / 1024) + 'MB），请用本地软件打开' });
+      return;
+    }
+    sendJson(res, 200, {
+      ok: true, path: abs, size: st.size,
+      binary: true, pdf: true,
+      // 前端拼 wbBase() + '/api/fs/raw?path=' + encodeURIComponent(path)
+    });
+    return;
+  }
+
+  if (st.size > FS_READ_MAX) { sendJson(res, 413, { ok: false, error: '文件太大（>2MB）' }); return; }
 
   // 图片 ⇒ base64 给前端画真图
   if (FS_IMAGE_EXTS.has(ext)) {
     const b64 = fs.readFileSync(abs).toString('base64');
-    const mime = ext === 'svg' ? 'image/svg+xml'
-      : (ext === 'jpg' ? 'image/jpeg'
-        : (ext === 'ico' ? 'image/x-icon' : 'image/' + ext));
+    const mime = MIME['.' + ext] || ('image/' + ext);
     sendJson(res, 200, { ok: true, path: abs, size: st.size, binary: true, image: true, dataUrl: 'data:' + mime + ';base64,' + b64 });
     return;
   }
@@ -324,6 +353,38 @@ function handleFsRead(res, p) {
     return;
   }
   sendJson(res, 200, { ok: true, path: abs, size: st.size, text: fs.readFileSync(abs, 'utf8') });
+}
+
+/**
+ * 原样吐文件字节（PDF / 图片 iframe·新窗口预览用）。
+ * Content-Disposition: inline —— 浏览器尽量内嵌，不要直接下载。
+ * 权限口径与 handleFsRead 完全一致（fsResolve + fsAllowed）。
+ */
+function handleFsRaw(res, p) {
+  const abs = fsResolve(p || '');
+  if (!abs) { sendJson(res, 403, { ok: false, error: '这个文件不在允许范围内' }); return; }
+  let st;
+  try { st = fs.statSync(abs); } catch (e) {
+    sendJson(res, 404, { ok: false, error: '文件不存在' }); return;
+  }
+  if (!st.isFile()) { sendJson(res, 400, { ok: false, error: '不是文件' }); return; }
+  if (st.size > FS_RAW_MAX) {
+    sendJson(res, 413, { ok: false, error: '文件太大（>' + Math.round(FS_RAW_MAX / 1024 / 1024) + 'MB）' });
+    return;
+  }
+  const ext = path.extname(abs).toLowerCase();
+  const mime = MIME[ext] || 'application/octet-stream';
+  // filename* 兼容中文名（物业费发票全是中文路径）
+  const name = path.basename(abs);
+  const disp = "inline; filename*=UTF-8''" + encodeURIComponent(name);
+  res.writeHead(200, {
+    'content-type': mime,
+    'content-length': st.size,
+    'content-disposition': disp,
+    'cache-control': 'private, max-age=120',
+    'x-content-type-options': 'nosniff',
+  });
+  fs.createReadStream(abs).pipe(res);
 }
 
 /* ── 树：一次列出一棵子树（VS Code 那种文件夹树） ─────────────────
@@ -1019,6 +1080,88 @@ async function handleSceneAiTidy(req, res, b) {
   });
 }
 
+/* ── 想法库 · AI建议：收一条想法 → 派给场景 AI → 它把建议写回接口 ──
+ * 与 ai-refresh 同款套路：素材落场景自己的记忆目录（地盘内），
+ * 派单正文只给指针（≤200 字）；建议由 AI 调 /api/ideas/advice 写回，不碰别的文件。
+ */
+async function ideaAskAdviceCore(sceneId, ideaId, cookie, source = 'manual') {
+  const sc = getScene(sceneId);
+  if (!sc) return { ok: false, error: '没有这个场景：' + sceneId };
+  const row = ideas.get(sceneId, ideaId);
+  if (!row) return { ok: false, error: '没有这条想法：#' + ideaId };
+
+  // 素材：这条想法原文 + 最近的几条（上下文），落场景记忆目录
+  const memDir = path.join(PATHS.memory, sceneId);
+  const recent = ideas.list(sceneId, { size: 6 }).rows
+    .filter((r) => r.id !== row.id)
+    .map((r) => '- #' + r.id + ' ' + r.date + ' [' + r.status + '] ' + String(r.text).replace(/\n+/g, ' ').slice(0, 60));
+  const now0 = new Date();
+  const stamp = String(now0.getMonth() + 1).padStart(2, '0') + '-' + String(now0.getDate()).padStart(2, '0')
+    + ' ' + String(now0.getHours()).padStart(2, '0') + ':' + String(now0.getMinutes()).padStart(2, '0');
+  const material = [
+    '# 想法建议素材（工作台 ' + stamp + '）',
+    '',
+    '## 要给建议的想法',
+    '- 编号：#' + row.id + '（' + row.date + ' · ' + row.status + '）',
+    '- 标签：' + ((row.tags || []).join('、') || '（无）'),
+    '- 正文：',
+    String(row.text),
+    '',
+    '## 最近的其它想法（上下文，别越俎代庖）',
+    ...(recent.length ? recent : ['（就这一条）']),
+    '',
+    '## 怎么交卷',
+    '- 把建议写进工作台接口（只许改这一条，别动别处）。⛔ 接口要带引擎 cookie：',
+    '  先读 backend/data/engine-cookie.json 的 .cookie 字段，加成请求头 -H "cookie: <内容>"。',
+    '  curl -s -X POST http://127.0.0.1:3080/workbench/api/ideas/advice \\',
+    "    -H 'content-type: application/json' \\",
+    '    -d \'{"scene":"' + sceneId + '","id":' + row.id + ',"advice":"<你的建议>"}\'',
+    '- 建议写「怎么处理这条想法」：值得跟进吗 / 归哪个场景 / 下一步的一小步。',
+    '  ≤120 字，说事实不写诗；觉得不值得跟进就直说。',
+  ].join('\n');
+  const relMaterial = 'backend/memory/' + sceneId + '/_建议素材.md';
+  const v = authority.check(relMaterial, sceneId);
+  if (!v.allowed) return { ok: false, error: '素材文件写不进去（地盘判定没过）：' + v.why };
+  fs.mkdirSync(memDir, { recursive: true });
+  fs.writeFileSync(path.join(memDir, '_建议素材.md'), material, 'utf8');
+
+  // 派单（负载闸与 /api/dispatch 同口径；正文只给指针）
+  const gate = await loadGate.gate();
+  if (gate.verdict !== 'ok') {
+    return { ok: false, error: '负载闸：' + gate.text + ' —— 现在派不了，等机器缓过来再点', gate };
+  }
+  const result = await dispatch.dispatch({
+    from: '工作台',
+    to: sceneId,
+    topic: '补想法#' + row.id + '的建议 ' + stamp,
+    symptom: '想法 #' + row.id + ' 还没有建议。素材（原文+上下文+交卷命令）在 ' + relMaterial,
+    how: '请你读素材，按「怎么交卷」把建议 POST 到 /api/ideas/advice（只改这一条）',
+    verify: '接口返回 ok:true；回执附你提交的建议原文',
+    reply: '交完卷写回执，我在等你的回执',
+  }, { deliver: (rec) => deliverDispatch(rec, cookie) });
+  if (!result.ok) {
+    return { ok: false, error: (result.errors || []).join('；') || '派单没成', warnings: result.warnings };
+  }
+
+  ideas.markPending(sceneId, row.id, true);
+  actlog.append({
+    scene: sceneId, actor: 'user',
+    action: source === 'auto' ? '要建议（自动）' : '要建议',
+    target: '#' + row.id,
+    detail: { 派单: result.hash },
+  });
+  return { ok: true, hash: result.hash, row: ideas.get(sceneId, row.id) };
+}
+
+async function handleIdeaAsk(req, res, body) {
+  const sceneId = String(body.scene || 'ideas').trim();
+  if (!getScene(sceneId)) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + sceneId }); return; }
+  const cookie = cookieOf(req);
+  if (!cookie) { sendJson(res, 401, { ok: false, error: '引擎未认证' }); return; }
+  const r = await ideaAskAdviceCore(sceneId, body.id, cookie, body.source === 'auto' ? 'auto' : 'manual');
+  sendJson(res, r.ok ? 200 : (r.gate ? 409 : 400), r);
+}
+
 /* ── AI 自动总结（真·自动）：常驻会话每跑完一轮 ⇒ 自动派单刷新 §〇 ──
  * 节流：同一场景 ≥10 分钟才自动派一次（不然「派单这轮」结束又触发下一轮 ⇒ 死循环）。
  * 状态挂 globalThis：插件模式里 server.mjs 每次请求都是新实例，模块变量不算数。
@@ -1167,6 +1310,8 @@ export async function handleRequest(req, res) {
     // ── 文件浏览 ─────────────────────────────────────────────────
     if (p === '/api/fs/list') { handleFsList(res, url.searchParams.get('dir') || '.'); return; }
     if (p === '/api/fs/read') { handleFsRead(res, url.searchParams.get('path') || ''); return; }
+    // PDF / 图片原样直出（iframe 预览、新窗口打开）；权限同 fs/read
+    if (p === '/api/fs/raw') { handleFsRaw(res, url.searchParams.get('path') || ''); return; }
     // ── 文件树（VS Code 那种文件夹树）───────────────────────────
     if (p === '/api/fs/tree') {
       handleFsTree(res, url.searchParams.get('dir') || '.', url.searchParams.get('depth') || 1);
@@ -1742,7 +1887,9 @@ export async function handleRequest(req, res) {
 
     // ── 自检（界面上的「自检」按钮调它）─────────────────────────
     if (p === '/api/doctor') {
-      const report = await doctor.doctor();
+      // ?scene=xxx ⇒ 只查这个场景（场景详情「体检」面板）；不带 = 全局自检
+      const sceneQ = (url.searchParams.get('scene') || '').trim();
+      const report = await doctor.doctor(sceneQ ? { scene: sceneQ } : {});
       sendJson(res, 200, { ok: report.ok, report });
       return;
     }
@@ -2216,6 +2363,91 @@ export async function handleRequest(req, res) {
       fs.writeFileSync(abs, String(body.text || ''), 'utf8');
       sendJson(res, 200, { ok: true });
       actlog.append({ scene, actor: 'user', action: '写便签', target: dir + '/' + file });
+      return;
+    }
+
+    // ── 想法库（零散想法场景的分页表格）──────────────────────────
+    if (p === '/api/ideas/list' && req.method === 'GET') {
+      const scene = url.searchParams.get('scene') || 'ideas';
+      const opts = {
+        page: url.searchParams.get('page'),
+        size: url.searchParams.get('size'),
+        q: url.searchParams.get('q'),
+        status: url.searchParams.get('status'),
+      };
+      // ?format=md ⇒ 当前筛选全量 Markdown 表（贴到别处用）；仍走 JSON，方便前端复制
+      if (String(url.searchParams.get('format') || '').toLowerCase() === 'md') {
+        const markdown = ideas.toMarkdown(scene, opts);
+        const total = ideas.list(scene, { ...opts, page: 1, size: 1 }).total;
+        sendJson(res, 200, { ok: true, format: 'md', markdown, total, count: total });
+        return;
+      }
+      sendJson(res, 200, { ok: true, ...ideas.list(scene, opts) });
+      return;
+    }
+    // 写进场景记忆目录的「想法库导出.md」（跟操作留痕导出同口径）
+    if (p === '/api/ideas/export' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const scene = String(body.scene || 'ideas').trim();
+      if (!getScene(scene)) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + scene }); return; }
+      const r = ideas.exportMarkdown(scene, { q: body.q, status: body.status });
+      actlog.append({
+        scene, actor: 'user', action: '导出想法',
+        target: r.rel, detail: '共 ' + r.count + ' 条',
+      });
+      sendJson(res, 200, { ok: true, path: r.path, rel: r.rel, count: r.count, markdown: r.markdown });
+      return;
+    }
+    if (p === '/api/ideas/add' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const scene = String(body.scene || 'ideas');
+      if (!getScene(scene)) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + scene }); return; }
+      const r = ideas.add(scene, body.text, body.tags);
+      if (r.ok) {
+        actlog.append({ scene, actor: 'user', action: '记想法', target: '#' + r.row.id, detail: String(r.row.text).slice(0, 80) });
+      }
+      sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
+    if (p === '/api/ideas/update' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const scene = String(body.scene || 'ideas');
+      if (!getScene(scene)) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + scene }); return; }
+      const r = ideas.update(scene, body.id, body);
+      if (r.ok) actlog.append({ scene, actor: 'user', action: '改想法', target: '#' + r.row.id });
+      sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
+    // AI 回填建议走这儿（actor = ai）；人手动补写传 actor:'user'
+    if (p === '/api/ideas/advice' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const scene = String(body.scene || 'ideas');
+      if (!getScene(scene)) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + scene }); return; }
+      const r = ideas.setAdvice(scene, body.id, body.advice);
+      if (r.ok) {
+        actlog.append({
+          scene, actor: body.actor === 'user' ? 'user' : 'ai',
+          action: body.actor === 'user' ? '补建议' : 'AI建议',
+          target: '#' + r.row.id, detail: String(r.row.advice).slice(0, 80),
+        });
+      }
+      sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
+    if (p === '/api/ideas/ask' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      await handleIdeaAsk(req, res, body);
+      return;
+    }
+    if (p === '/api/ideas/delete' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const scene = String(body.scene || 'ideas');
+      if (!getScene(scene)) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + scene }); return; }
+      const r = ideas.remove(scene, body.id);
+      if (r.ok) {
+        actlog.append({ scene, actor: 'user', action: '删想法', target: '#' + r.removed.id, detail: '进回收站 ' + r.trash });
+      }
+      sendJson(res, r.ok ? 200 : 400, r);
       return;
     }
 

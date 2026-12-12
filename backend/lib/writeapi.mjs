@@ -7,8 +7,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS } from './config.mjs';
-import * as authority from './authority.mjs';
-import * as writelog from './writelog.mjs';
+
+const STAMP = import.meta.url.includes('?') ? '?' + import.meta.url.split('?')[1] : '';
+const authority = await import('./authority.mjs' + STAMP);
+const writelog = await import('./writelog.mjs' + STAMP);
 
 /**
  * 写一个文件（带四道约束：分档 / 写盘前重读 / 写入权 / 写完自证）。

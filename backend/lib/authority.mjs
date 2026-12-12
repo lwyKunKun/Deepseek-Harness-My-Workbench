@@ -151,13 +151,55 @@ export function unregisterScene(id) {
   return { ok: true, removed };
 }
 
+/**
+ * 2026-11-23 目录重构前的相对路径 → 现在的 backend/ / frontend/ 前缀。
+ * 会话日志与 claims 里还大量残留旧写法；不归一化，地盘/审计全按「未登记」误报。
+ */
+export function normalizeRel(rel) {
+  let r = String(rel || '').split(path.sep).join('/');
+  if (!r) return r;
+  // 已经是新布局的，原样
+  if (
+    r.startsWith('backend/')
+    || r.startsWith('frontend/')
+    || r === 'territory.json'
+    || r === 'package.json'
+    || r === 'README.md'
+    || r === 'cordis.patch.yml'
+    || r === '启动.command'
+  ) return r;
+  const mapPrefix = [
+    ['lib/', 'backend/lib/'],
+    ['memory/', 'backend/memory/'],
+    ['scenarios/', 'backend/scenarios/'],
+    ['data/', 'backend/data/'],
+    ['dev/', 'backend/dev/'],
+    ['scripts/', 'backend/scripts/'],
+    ['tools/', 'backend/tools/'],
+    ['skills/', 'backend/skills/'],
+    ['web/', 'frontend/web/'],
+  ];
+  for (const [from, to] of mapPrefix) {
+    if (r === from.slice(0, -1)) return to.slice(0, -1);
+    if (r.startsWith(from)) return to + r.slice(from.length);
+  }
+  if (r === 'server.mjs' || r === 'index.js') return 'backend/' + r;
+  if (r === 'client.js') return 'frontend/client.js';
+  return r;
+}
+
 function relOf(absOrRel) {
   const p = String(absOrRel || '');
+  let rel;
   if (path.isAbsolute(p)) {
     const r = path.relative(PATHS.root, p);
-    return r.startsWith('..') ? p : r.split(path.sep).join('/');
+    rel = r.startsWith('..') ? p : r.split(path.sep).join('/');
+  } else {
+    rel = p.split(path.sep).join('/');
   }
-  return p.split(path.sep).join('/');
+  // 绝对路径若仍落在 root 外，不要硬套 backend/ 前缀
+  if (path.isAbsolute(rel)) return rel;
+  return normalizeRel(rel);
 }
 
 /** 这条路径归哪个场景？（D/E 的分界） */
@@ -497,7 +539,7 @@ export function writeTargetsOf(cmd) {
   const looksLikePath = (t) => {
     if (!t || /[()<>|;&*]/.test(t)) return false;
     if (t.startsWith('/')) return true;                                  // 绝对路径
-    if (/^(memory|scenarios|lib|web|scripts|data|skills)\//.test(t)) return true;  // 已知目录
+    if (/^(backend\/|frontend\/)?(memory|scenarios|lib|web|scripts|data|skills|dev|tools)\//.test(t)) return true;  // 已知目录
     if (/^[\w一-龥-]+\.[A-Za-z][A-Za-z0-9]{1,4}$/.test(t)) return true; // 文件名
     return false;
   };
@@ -531,11 +573,74 @@ export function extractPaths(text, root) {
   const s = String(text || '');
   const abs = s.match(new RegExp((root ? root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '') + '[\\/][^"\'\\s;|&)<>]+', 'g')) || [];
   for (const p of abs) out.add(p);
-  const rel = s.match(/[\w./一-龥-]*\b(?:memory|scenarios|lib|web|scripts|data|skills)[\w./一-龥-]*/g) || [];
+  const rel = s.match(/[\w./一-龥-]*\b(?:backend\/|frontend\/)?(?:memory|scenarios|lib|web|scripts|data|skills|dev|tools)[\w./一-龥-]*/g) || [];
   for (const p of rel) {
-    if (p.length > 2 && !/^(memory|scenarios|lib|web|scripts|data|skills)$/.test(p)) out.add(p);
+    if (p.length > 2 && !/^(backend|frontend|memory|scenarios|lib|web|scripts|data|skills|dev|tools)$/.test(p)) out.add(p);
   }
   return [...out];
+}
+
+/**
+ * 把工具日志里抠出的路径，落到可判档的目标上。
+ * @returns {string|null} 工作台相对路径，或场景绝对地盘下的绝对路径；对不上就 null（跳过，不报噪音）
+ */
+export function resolveAuditTarget(rawPath, sceneId, territory) {
+  const raw = String(rawPath || '');
+  if (!raw || raw === '.' || raw === '..') return null;
+  const t = territory || loadTerritory();
+
+  // 绝对路径
+  if (path.isAbsolute(raw)) {
+    if (raw === PATHS.root || raw.startsWith(PATHS.root + path.sep)) {
+      const rel = relOf(raw);
+      return rel && !rel.startsWith('..') ? rel : null;
+    }
+    // 工作台外：落在任一场景的绝对地盘才认
+    for (const sc of Object.values(t.scenes || {})) {
+      for (const terr of sc.territory || []) {
+        if (!path.isAbsolute(terr)) continue;
+        if (raw === terr || raw.startsWith(terr.endsWith('/') ? terr : terr + path.sep) || raw.startsWith(terr + '/')) {
+          return raw;
+        }
+      }
+    }
+    return null; // /tmp /dev/null 等
+  }
+
+  // 相对路径
+  const rel = relOf(raw);
+  if (!rel || rel.startsWith('..')) return null;
+
+  // 已知工作台布局 / 归一后的前缀 → 直接按工作台相对路径判
+  if (
+    /^(backend|frontend)\//.test(rel)
+    || /^(lib|memory|web|scenarios|data|dev|skills|tools|scripts)\//.test(rel)
+    || rel === 'server.mjs' || rel === 'index.js' || rel === 'client.js'
+    || rel === 'territory.json' || rel === 'package.json' || rel === 'README.md'
+  ) {
+    return rel;
+  }
+
+  // 工作台里确实有这个文件
+  try {
+    if (fs.existsSync(path.join(PATHS.root, rel))) return rel;
+  } catch (e) { /* ignore */ }
+
+  // 拼到本场景的绝对地盘（项目根）上 —— 物业费会话里 `水费/x.pdf` 就是这种
+  const scEntry = (t.scenes || {})[sceneId] || (t.scenes || {})[resolveSceneId(sceneId)];
+  for (const terr of (scEntry && scEntry.territory) || []) {
+    if (!path.isAbsolute(terr)) continue;
+    const cand = path.join(terr, raw);
+    try {
+      if (fs.existsSync(cand)) return cand;
+      // 父目录在地盘里也认（文件可能刚被挪/改名，路径仍算这片地盘）
+      const parent = path.dirname(cand);
+      if (parent.startsWith(terr) && fs.existsSync(path.dirname(parent))) return cand;
+    } catch (e) { /* ignore */ }
+  }
+
+  // 对不上任何已知根的短相对路径 → 不报「未登记」（那是噪音，不是越界）
+  return null;
 }
 
 /**
@@ -604,22 +709,30 @@ export function audit(opts = {}) {
         continue;
       }
       for (const p of paths) {
-        if (path.isAbsolute(String(p)) && !String(p).startsWith(PATHS.root + path.sep)) continue;  // 工作台之外（/dev/null 等）
-        const rel = relOf(p);
-        if (!rel || rel.startsWith('..')) continue;
-        if (rel.endsWith('/')) continue;              // 目录本身不算一次改动
-        try { if (fs.statSync(path.join(PATHS.root, rel)).isDirectory()) continue; } catch (e) { /* 文件 */ }
-        const v = check(rel, s.scene, { content, oldString });
-        touches.push({ scene: s.scene, sessionId: s.sessionId, tool, path: rel, tier: v.tier, allowed: v.allowed });
+        // 把工具日志里的路径定位成「可判档的目标」：
+        //   · 工作台内相对/绝对 → 归一成 root 相对路径
+        //   · 落在某场景绝对地盘（如 Desktop/物业费）→ 保留绝对路径，按 D/E 判
+        //   · 工作台外又对不上任何地盘（/tmp、/dev/null）→ 跳过
+        //   · 短相对路径（水费/x.pdf）对不上工作台、但对得上本场景项目根 → 拼上去
+        const target = resolveAuditTarget(p, s.scene, t);
+        if (!target) continue;
+        if (String(target).endsWith('/')) continue;              // 目录本身不算一次改动
+        try {
+          const abs = path.isAbsolute(target) ? target : path.join(PATHS.root, target);
+          if (fs.statSync(abs).isDirectory()) continue;
+        } catch (e) { /* 文件可能已删，仍按路径判 */ }
+        const v = check(target, s.scene, { content, oldString });
+        const shown = path.isAbsolute(target) ? target : target;
+        touches.push({ scene: s.scene, sessionId: s.sessionId, tool, path: shown, tier: v.tier, allowed: v.allowed });
         if (v.allowed && v.warn) {
-          warnings.push({ scene: s.scene, path: rel, tier: v.tier, why: v.why });
+          warnings.push({ scene: s.scene, path: shown, tier: v.tier, why: v.why });
         }
         if (!v.allowed) {
           violations.push({
             scene: s.scene,
             sessionId: s.sessionId,
             tool,
-            path: rel,
+            path: shown,
             tier: v.tier,
             owner: v.owner,
             why: v.why,

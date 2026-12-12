@@ -59,6 +59,22 @@ export function normalizeScene(raw, file = '') {
     return p;
   });
 
+  // ★ 详情页扩展（纯数据，不用改前端代码）：
+  //   hideProjectPanel = 详情页不要「项目目录」面板（没有真实目录的角色，如「零散想法」）
+  //   extraPanels      = 追加的场景专属面板（如「零散想法」的想法库表）
+  //   坐标兜底与 panels 同款；渲染由 app.js 的详情页拼装处理。
+  const hideProjectPanel = !!raw.hideProjectPanel;
+  const extraPanels = (Array.isArray(raw.extraPanels) ? raw.extraPanels : []).map((rp, i) => {
+    const p = autoPlace(rp || {}, panels.length + i);
+    p.id = String(p.id || `x${i + 1}`).replace(/[^A-Za-z0-9_-]/g, '') || `x${i + 1}`;
+    p.type = String(p.type || 'reserved');
+    p.title = String(p.title ?? p.sub ?? p.id);
+    p.sub = String(p.sub ?? '');
+    if (p.w < 1) p.w = 1;
+    if (p.h < 1) p.h = 1;
+    return p;
+  });
+
   // 列数：至少能放下最右边的面板
   const cols = Math.max(
     Number(raw.cols) || DEFAULTS.cols,
@@ -84,6 +100,8 @@ export function normalizeScene(raw, file = '') {
     theme: raw.theme ?? DEFAULTS.theme,
     cols,
     first: !!raw.first,
+    hideProjectPanel,
+    extraPanels,
     panels: normPanels,
     errors,
   };
