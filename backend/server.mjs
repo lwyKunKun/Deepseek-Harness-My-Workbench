@@ -961,7 +961,7 @@ async function sceneAiRefreshCore(sceneId, sc, cookie, source) {
     to: sceneId,
     topic: '刷新项目信息 §〇 ' + stamp,
     symptom: '§〇 当前交接多半过期。最新留痕/写痕/资产已整理到 ' + relMaterial,
-    how: '请你读素材，只改 backend/memory/' + sceneId + '/项目信息.md 的 §〇：干到哪儿/下一步/卡点 三行事实≤6行，其他节与自动区标记不许动',
+    how: '请你读素材，只改 backend/memory/' + sceneId + '/项目信息.md 的 §〇：干到哪儿（多条事实按 1、2、3 分点，一事实一行）/ 下一步 / 卡点，总共 ≤10 行，其他节与自动区标记不许动',
     verify: '回执附新 §〇 全文；其余零改动',
     reply: '写完回执文件，等你的回执',
   }, { deliver: (rec) => deliverDispatch(rec, cookie) });
