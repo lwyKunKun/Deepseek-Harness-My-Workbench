@@ -928,6 +928,8 @@ async function sceneAiRefreshCore(sceneId, sc, cookie, source) {
   const material = [
     '# 项目信息 · §〇 刷新素材（工作台 ' + stamp + (source === 'auto' ? ' · 自动触发' : '') + '）',
     '',
+    '（写作规矩：日期一律写 年/月/日，如 2026/12/12 —— 别写「12月12日」「昨天」这类）',
+    '',
     '## 最近操作（操作留痕 · 最新 ' + actsRaw.length + ' 条）',
     ...(actsRaw.length ? actsRaw : ['（还没有）']),
     '',
@@ -960,8 +962,8 @@ async function sceneAiRefreshCore(sceneId, sc, cookie, source) {
     from: '工作台',
     to: sceneId,
     topic: '刷新项目信息 §〇 ' + stamp,
-    symptom: '§〇 当前交接多半过期。最新留痕/写痕/资产已整理到 ' + relMaterial,
-    how: '请你读素材，只改 backend/memory/' + sceneId + '/项目信息.md 的 §〇：干到哪儿（多条事实按 1、2、3 分点，一事实一行）/ 下一步 / 卡点，总共 ≤10 行，其他节与自动区标记不许动',
+    symptom: '§〇 过期了。素材在 ' + relMaterial,
+    how: '读素材，只改 backend/memory/' + sceneId + '/项目信息.md 的 §〇：干到哪儿（按 1、2、3 分点、一事实一行，写清为准）/下一步/卡点；其他节与自动区标记不动',
     verify: '回执附新 §〇 全文；其余零改动',
     reply: '写完回执文件，等你的回执',
   }, { deliver: (rec) => deliverDispatch(rec, cookie) });

@@ -6,7 +6,7 @@
 //
 // 行结构：
 //   { id, date, createdAt, text, tags, status, advice, adviceAt, advicePending, pendingAt }
-//   · id      全局自增，删了不复用（序号列显示它）
+//   · id      全局自增，删了不复用（表里「ID」列显示；「序号」是当前筛选下的行号）
 //   · status  新想法 → 跟进中 → 已转交 / 放弃（界面随便改，这里不拦）
 //   · advice  AI 建议 —— 场景 AI 通过 POST /api/ideas/advice 写回
 //   · advicePending  派了单还没交卷的等待标记（界面画 ⏳，有它就自动轮询）

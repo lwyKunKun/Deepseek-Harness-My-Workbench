@@ -776,10 +776,13 @@ PANELS.todo = function (body, meta, head) {
   return function () { /* 无定时器 */ };
 };
 
-/* ── 3c. ideas：想法库（分页表格：序号 / 日期 / 想法 / 标签 / 状态 / AI建议）──
+/* ── 3c. ideas：想法库（分页表格：序号 / ID / 日期 / 想法 / 标签 / 状态 / AI建议 / 操作）──
  * 只有「零散想法」这类声明了 ideas 面板的场景挂（场景 json 的 extraPanels）。
  * 数据在 backend/memory/<场景>/想法库.json；「要建议」= 派单给场景 AI，
  * 它把建议 POST 回 /api/ideas/advice ⇒ 有等待中的行就自动轮询刷新。
+ * 想法从「我和 AI 的对话」里来，由场景 AI 调 /api/ideas/add 记进库 ——
+ * 界面上不放手动添加框（要记的都先聊，聊出眉目 AI 自然会记）。
+ * 表里想法/建议只露一行省略号，全文点「详情」。
  */
 PANELS.ideas = function (body, meta, head) {
   var acts = wbHeadActs(head, meta.id);
@@ -791,39 +794,6 @@ PANELS.ideas = function (body, meta, head) {
   /* 导出：按当前筛选写 Markdown 表（复制到剪贴板 + 落盘场景记忆目录） */
   wbHeadButton(head, '导出 MD', '把当前筛选结果导成 Markdown 表（复制 + 写文件）', function () {
     exportMd();
-  });
-
-  /* 新增行：一段想法 + 可选标签 */
-  var addBox = wbEl('div', 'ideas-add');
-  var ta = wbEl('textarea', 'ideas-add-text');
-  ta.placeholder = '记一条想法（Ctrl+Enter 添加）';
-  ta.rows = 2;
-  var side = wbEl('div', 'ideas-add-side');
-  var tagIn = wbEl('input', 'ideas-add-tags');
-  tagIn.placeholder = '标签（逗号分隔）';
-  var addBtn = wbEl('button', 'panel-btn solid', '添加');
-  addBtn.title = '把这条想法记进表里';
-  side.appendChild(tagIn); side.appendChild(addBtn);
-  addBox.appendChild(ta); addBox.appendChild(side);
-  body.appendChild(addBox);
-
-  function submitAdd() {
-    var text = ta.value.trim();
-    if (!text) { wbToast('想法正文不能空', true); return; }
-    addBtn.disabled = true;
-    wbApi('POST', '/api/ideas/add', { scene: scene, text: text, tags: tagIn.value })
-      .then(function (r) {
-        addBtn.disabled = false;
-        if (!r || !r.ok) { wbToast('没记上：' + ((r && r.error) || '未知'), true); return; }
-        ta.value = ''; tagIn.value = '';
-        st.page = 1;
-        load();
-        wbToast('记下了 · #' + r.row.id);
-      });
-  }
-  addBtn.addEventListener('click', submitAdd);
-  ta.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitAdd(); }
   });
 
   /* 过滤行：关键词 + 状态 + 每页条数 */
@@ -862,7 +832,7 @@ PANELS.ideas = function (body, meta, head) {
   tbl.className = 'ideas-tbl';
   var thead = document.createElement('thead');
   var trh = document.createElement('tr');
-  ['序号', '日期', '想法', '标签', '状态', 'AI建议', ''].forEach(function (h) {
+  ['序号', 'ID', '日期', '想法', '标签', '状态', 'AI建议', '操作'].forEach(function (h) {
     var th = document.createElement('th');
     th.textContent = h;
     trh.appendChild(th);
@@ -909,7 +879,7 @@ PANELS.ideas = function (body, meta, head) {
 
   function editRow(row) {
     wbDialog({
-      title: '改想法 #' + row.id,
+      title: '修改想法 #' + row.id,
       fields: [
         { key: 'text', label: '想法', type: 'textarea', rows: 3, value: row.text },
         { key: 'tags', label: '标签（逗号分隔）', type: 'text', value: (row.tags || []).join('、') },
@@ -943,6 +913,73 @@ PANELS.ideas = function (body, meta, head) {
           });
       },
     });
+  }
+
+  /* 详情弹层：这条想法的全部详细数据（表里只露单行，全文看这里）
+   * ⚠ 挂载点跟 wbDialog 同口径：插件模式挂 __WB_ROOT_EL，不能挂 document.body ——
+   *   样式和显隐都认挂载点，挂错地方弹窗就「看不见」 */
+  function showDetail(row) {
+    var root = (typeof window !== 'undefined' && window.__WB_ROOT_EL) || document.body;
+    var overlay = document.createElement('div');
+    overlay.className = 'dialog open';
+    var card = document.createElement('div');
+    card.className = 'dialog-card wide ideas-detail';
+    overlay.appendChild(card);
+    card.appendChild(wbEl('h3', '', '想法详情 · #' + row.id));
+
+    var bits = ['日期 ' + row.date];
+    if (row.createdAt) bits.push('记于 ' + fmtTime(row.createdAt));
+    card.appendChild(wbEl('p', 'dialog-p', bits.join(' · ')));
+
+    card.appendChild(wbEl('div', 'ideas-detail-label', '想法'));
+    card.appendChild(wbEl('div', 'ideas-detail-text', row.text));
+
+    card.appendChild(wbEl('div', 'ideas-detail-label', '标签'));
+    var tagWrap = wbEl('div', 'ideas-detail-tags');
+    if ((row.tags || []).length) {
+      row.tags.forEach(function (t) { tagWrap.appendChild(wbEl('span', 'ideas-tag', t)); });
+    } else {
+      tagWrap.appendChild(wbEl('span', 'ideas-detail-none', '（没有标签）'));
+    }
+    card.appendChild(tagWrap);
+
+    card.appendChild(wbEl('div', 'ideas-detail-label', '状态'));
+    card.appendChild(wbEl('div', 'ideas-detail-text', row.status));
+
+    card.appendChild(wbEl('div', 'ideas-detail-label', 'AI 建议'));
+    if (row.advice) {
+      card.appendChild(wbEl('div', 'ideas-detail-text advice', row.advice));
+      card.appendChild(wbEl('p', 'dialog-p', 'AI 于 ' + (row.adviceAt ? fmtTime(row.adviceAt) : '—') + ' 交卷'));
+    } else if (row.advicePending) {
+      card.appendChild(wbEl('div', 'ideas-detail-text pending', '⏳ 已派给 AI（'
+        + (row.pendingAt ? fmtTime(row.pendingAt) : '—') + ' 起），还没交卷……'));
+    } else {
+      card.appendChild(wbEl('div', 'ideas-detail-text pending', '（还没要过建议 —— 表里点「要建议」派一单）'));
+    }
+
+    var actions = document.createElement('div');
+    actions.className = 'dialog-actions';
+    var close = wbEl('button', 'chip solid', '关闭');
+    actions.appendChild(close);
+    card.appendChild(actions);
+    root.appendChild(overlay);
+    var shut = function () {
+      if (!overlay.isConnected) return;
+      overlay.remove();
+      document.removeEventListener('keydown', onKey);
+    };
+    function onKey(e) {
+      if (e.key === 'Escape') { e.preventDefault(); shut(); }
+    }
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) shut(); });
+    close.addEventListener('click', shut);
+    document.addEventListener('keydown', onKey);
+  }
+
+  function fmtTime(ts) {
+    var d = new Date(ts);
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
   }
 
   /** 当前筛选 → Markdown：先落盘，再尽量复制到剪贴板；复制失败就退回下载 .md。 */
@@ -982,15 +1019,17 @@ PANELS.ideas = function (body, meta, head) {
     if (!rows.length) {
       var tr = document.createElement('tr');
       var td = document.createElement('td');
-      td.colSpan = 7;
+      td.colSpan = 8;
       td.className = 'ideas-empty';
-      td.textContent = (st.q || st.status) ? '没有匹配的想法' : '还没有想法 —— 上面记一条';
+      td.textContent = (st.q || st.status) ? '没有匹配的想法' : '还没有想法 —— 跟场景 AI 聊出来的念头会记到这儿';
       tr.appendChild(td);
       tbody.appendChild(tr);
       return;
     }
-    rows.forEach(function (row) {
+    rows.forEach(function (row, i) {
       var tr = document.createElement('tr');
+      // 序号 = 当前筛选下的位置编号（跨页连续）；ID 另起一列 —— 身份证号不占行号的位置
+      var tdNo = wbEl('td', 'ideas-no', String((st.page - 1) * st.size + i + 1));
       var tdIdx = wbEl('td', 'ideas-idx', '#' + row.id);
       var tdDate = wbEl('td', 'ideas-date', row.date);
       var tdText = wbEl('td', 'ideas-text', row.text);
@@ -1001,7 +1040,10 @@ PANELS.ideas = function (body, meta, head) {
       var tdAdv = document.createElement('td');
       tdAdv.className = 'ideas-adv';
       if (row.advice) {
-        tdAdv.appendChild(wbEl('div', 'ideas-advice', row.advice));
+        // 表里只露一行省略号，全文在详情弹层里看
+        var blurb = wbEl('div', 'ideas-advice blurb', row.advice);
+        blurb.title = '点「详情」看 AI 建议全文';
+        tdAdv.appendChild(blurb);
       } else if (row.advicePending) {
         var p = wbEl('div', 'ideas-advice pending', '⏳ 已派给 AI，等它交卷…');
         if (row.pendingAt && (Date.now() - row.pendingAt > 40 * 60 * 1000)) {
@@ -1016,12 +1058,15 @@ PANELS.ideas = function (body, meta, head) {
       }
       var tdActs = document.createElement('td');
       tdActs.className = 'ideas-acts';
-      var edit = wbEl('button', 'panel-btn', '改');
+      var edit = wbEl('button', 'panel-btn', '修改');
       edit.addEventListener('click', function () { editRow(row); });
-      var del = wbEl('button', 'panel-btn', '删');
+      var del = wbEl('button', 'panel-btn', '删除');
       del.addEventListener('click', function () { delRow(row); });
-      tdActs.appendChild(edit); tdActs.appendChild(del);
-      tr.appendChild(tdIdx); tr.appendChild(tdDate); tr.appendChild(tdText);
+      var det = wbEl('button', 'panel-btn', '详情');
+      det.title = '看想法全文和 AI 建议全文';
+      det.addEventListener('click', function () { showDetail(row); });
+      tdActs.appendChild(edit); tdActs.appendChild(del); tdActs.appendChild(det);
+      tr.appendChild(tdNo); tr.appendChild(tdIdx); tr.appendChild(tdDate); tr.appendChild(tdText);
       tr.appendChild(tdTags); tr.appendChild(tdSt); tr.appendChild(tdAdv); tr.appendChild(tdActs);
       tbody.appendChild(tr);
     });

@@ -1590,20 +1590,7 @@ body { overflow: hidden; }
 .act-in-mem { height: 100%; min-height: 0; }
 
 /* ── 想法库（零散想法场景的分页表格）────────────────────────────── */
-.ideas-add { display: flex; gap: var(--sp-2); align-items: flex-start; margin-bottom: var(--sp-2); }
-.ideas-add-text {
-  flex: 1 1 auto; min-height: 44px; resize: vertical;
-  border: var(--line-1); background: var(--bg-soft); color: var(--text);
-  border-radius: 6px; padding: 6px 9px;
-  font: inherit; font-size: var(--fs-sm); line-height: 1.5; outline: none;
-}
-.ideas-add-text:focus { border-color: var(--accent); }
-.ideas-add-side { display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto; }
-.ideas-add-tags {
-  width: 150px; border: var(--line-1); background: var(--bg-soft); color: var(--text);
-  border-radius: 6px; padding: 4px 8px; font: inherit; font-size: var(--fs-xs); outline: none;
-}
-.ideas-add-tags:focus { border-color: var(--accent); }
+/* 手动添加框已去掉 —— 想法从「我和 AI 的对话」里来，AI 调 /api/ideas/add 记进库 */
 .ideas-filter { display: flex; gap: 6px; align-items: center; margin-bottom: var(--sp-2); }
 .ideas-filter-q {
   flex: 1 1 auto; border: var(--line-1); background: var(--bg-soft); color: var(--text);
@@ -1625,9 +1612,11 @@ table.ideas-tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-sm
 }
 .ideas-tbl td { padding: 6px 8px; border-bottom: 1px solid rgba(35, 42, 58, .55); vertical-align: top; }
 .ideas-tbl tr:hover td { background: var(--bg-panel-hover); }
+.ideas-no { color: var(--text-dim); white-space: nowrap; }
 .ideas-idx { font-family: var(--mono); color: var(--accent); white-space: nowrap; }
 .ideas-date { color: var(--text-dim); font-size: var(--fs-xs); white-space: nowrap; }
-.ideas-text { min-width: 140px; white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+/* 想法 / AI建议在表里只占一行，超出显示省略号 —— 全文点「详情」看 */
+.ideas-text { min-width: 140px; max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ideas-tags { white-space: nowrap; max-width: 90px; }
 .ideas-tag {
   display: inline-block; font-size: var(--fs-xs); color: var(--text-dim);
@@ -1643,6 +1632,17 @@ table.ideas-tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-sm
 .ideas-adv { min-width: 160px; max-width: 340px; }
 .ideas-advice { white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
 .ideas-advice.pending { color: var(--warn); font-size: var(--fs-xs); }
+/* 表里只露一行预览 —— 全文在详情弹层（复用 .dialog 样式） */
+.ideas-advice.blurb {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 340px;
+}
+.ideas-detail .ideas-detail-label { font-size: var(--fs-xs); color: var(--text-dim); margin: var(--sp-3) 0 3px; }
+.ideas-detail-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.ideas-detail-none { color: var(--text-dim); font-size: var(--fs-sm); }
+.ideas-detail-text { white-space: pre-wrap; word-break: break-word; line-height: 1.7; font-size: var(--fs-sm); }
+.ideas-detail-text.advice { background: var(--bg-soft); border: var(--line-1); border-radius: 6px; padding: 8px 10px; }
+.ideas-detail-text.pending { color: var(--warn); font-size: var(--fs-sm); }
 .ideas-acts { white-space: nowrap; }
 .ideas-acts .panel-btn { margin-right: 4px; }
 .ideas-pager {
