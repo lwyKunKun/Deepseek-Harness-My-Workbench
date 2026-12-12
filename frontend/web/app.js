@@ -1476,9 +1476,13 @@ function renderSceneDetail(id) {
   DOM.view.appendChild(head);
 
   // 固定面板组：身份卡 · 项目信息 · 索引 · 体检 · 项目目录 · 会话
+  //   先算好「这页有没有书架」再摆坐标 —— 有书架时下半区的行号要跟着错位。
+  var bookDir = (sc.vaultDirs || []).filter(function (v) { return v && v.kind === 'books'; })[0];
+  var hasShelf = !!(sc.projectRoot && bookDir);
   var layout = [
     { id: id + '-id', title: '身份卡', sub: '每场读的那张卡', type: 'identity', col: 1, row: 1, w: 1, h: 5 },
-    { id: id + '-mem', title: '项目信息', sub: '§〇 开场先读', type: 'memory', col: 2, row: 1, w: 1, h: 5 },
+    // 有书架 ⇒ 项目信息加高到 6 行（col2 填到 row6），书架从 row7 起贴着它摆，中间不留洞
+    { id: id + '-mem', title: '项目信息', sub: '§〇 开场先读', type: 'memory', col: 2, row: 1, w: 1, h: hasShelf ? 6 : 5 },
     { id: id + '-idx', title: '索引', sub: '场景索引 · 资产索引', type: 'indexmap', col: 3, row: 1, w: 1, h: 3 },
     { id: id + '-health', title: '体检', sub: '这个场景的', type: 'health', col: 1, row: 6, w: 1, h: 2 },
   ];
@@ -1515,14 +1519,15 @@ function renderSceneDetail(id) {
   // 书架：**只挂给声明了 books 型仓库的场景**（现在只有「阅读」）。
   //   ⛔ 别按 projectRoot 挂 —— LLM-wiki / 运动 绑的是同一个 Obsidian 库，
   //   按库挂 ⇒ 那些模块下也冒出书架（书架归阅读一个模块）。
-  var bookDir = (sc.vaultDirs || []).filter(function (v) { return v && v.kind === 'books'; })[0];
-  if (sc.projectRoot && bookDir) {
+  if (hasShelf) {
     layout.push({
       id: id + '-shelf',
       title: bookDir.title || '书架',
       sub: 'Obsidian 书库',
       type: 'bookshelf',
-      col: 1, row: 6, w: 3, h: 5,
+      // col2-4 · rows7-10：避开左下角的体检（col1 · rows6-7）和项目目录（col3-4 · rows4-6）。
+      //   之前摆 col1-3 · rows6-10 会跟这两个同格 —— CSS Grid 同格不报错、直接叠放，书架把人都盖住了。
+      col: 2, row: 7, w: 3, h: 4,
       scene: id,
       dir: bookDir.dir || '05-Bookshelf/书籍list',
     });
