@@ -1618,21 +1618,59 @@ PANELS.file = function (body, meta, head) {
   var root = meta.root || '.';
   var cur = root;
   var bar = wbEl('div', 'file-bar');
+  var upBtn = wbEl('button', 'file-up');
+  upBtn.type = 'button';
+  upBtn.title = '回到上一级（不会超出本面板的根目录）';
+  upBtn.appendChild(wbEl('span', 'file-up-ico', '↑'));
+  upBtn.appendChild(document.createTextNode('上级'));
   var pathEl = wbEl('span', 'file-path', root);
+  pathEl.title = root;
   var list = wbEl('div', 'file-list');
+  bar.appendChild(upBtn);
   bar.appendChild(pathEl);
   body.appendChild(bar);
   body.appendChild(list);
 
+  function norm(p) {
+    return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '') || '.';
+  }
+  function withinRoot(p) {
+    var a = norm(p), b = norm(root);
+    return a === b || a.indexOf(b + '/') === 0;
+  }
+  function syncUpBtn() {
+    var atRoot = norm(cur) === norm(root);
+    upBtn.classList.toggle('is-root', atRoot);
+    upBtn.disabled = atRoot;
+    upBtn.title = atRoot
+      ? '已经在面板根目录'
+      : '回到上一级（不会超出本面板的根目录）';
+  }
+  upBtn.addEventListener('click', function () {
+    var a = norm(cur), b = norm(root);
+    if (a === b) { wbToast('已经在面板根目录'); return; }
+    var parent = a.split('/').slice(0, -1).join('/') || '.';
+    if (!withinRoot(parent)) parent = root;
+    cur = parent;
+    refresh();
+  });
+
   function refresh() {
+    syncUpBtn();
     wbApi('GET', '/api/fs/list?dir=' + encodeURIComponent(cur)).then(function (r) {
       list.innerHTML = '';
       if (!r || !r.ok) { list.appendChild(wbEl('div', 'todo-empty', '读不了：' + (r && r.error || '未知'))); return; }
       pathEl.textContent = r.dir;
+      pathEl.title = r.dir;
       acts.diag.textContent = r.rows.length + ' 项';
-      r.rows.forEach(function (row) {
+      // 稳定排序：目录在前
+      var rows = (r.rows || []).slice().sort(function (x, y) {
+        if (!!x.isDir !== !!y.isDir) return x.isDir ? -1 : 1;
+        return String(x.name).localeCompare(String(y.name), 'zh');
+      });
+      rows.forEach(function (row) {
         var line = wbEl('div', 'file-row' + (row.isDir ? ' dir' : ''));
-        line.appendChild(wbEl('span', 'file-name', row.name));
+        line.appendChild(wbEl('span', 'file-name', (row.isDir ? '📁 ' : '📄 ') + row.name));
         if (!row.isDir) line.appendChild(wbEl('span', 'file-size', row.size + ' B'));
         line.addEventListener('click', function () {
           if (row.isDir) { cur = row.path; refresh(); }
@@ -1643,6 +1681,13 @@ PANELS.file = function (body, meta, head) {
     });
   }
   function preview(row) {
+    // 弹窗看内容，不在面板里内嵌（知识库目录点开会很深，内嵌会把页面撑乱）
+    if (typeof window.wbFilePreview === 'function') {
+      var sc = meta.scene || meta.scenario || (typeof STATE !== 'undefined' && STATE.open) || '';
+      window.wbFilePreview(row.path, row.name, { scene: sc });
+      return;
+    }
+    // 兜底：app.js 还没挂上时仍内嵌
     wbApi('GET', '/api/fs/read?path=' + encodeURIComponent(row.path)).then(function (r) {
       if (!r || !r.ok) { wbToast('读不了：' + (r && r.error), true); return; }
       var old = body.querySelector('.file-preview');
@@ -1652,7 +1697,6 @@ PANELS.file = function (body, meta, head) {
       if (typeof window.wbFillPreview === 'function') {
         wbFillPreview(box, r, row.name, { size: 'inline' });
       } else {
-        // 兜底：app.js 还没加载时至少别空白
         box.textContent = r.pdf ? '（PDF，请刷新页面后再点）' : String(r.text || (r.binary ? '（二进制）' : ''));
       }
     });
@@ -3281,7 +3325,7 @@ PANELS.notes = function (body, meta, head) {
         }
 
         var pre = wbEl('div', 'notes-md');
-        pre.appendChild(wbMd(n.content || ''));
+        pre.appendChild(wbMd(n.content || '', { fromPath: n.path || '', scene: sceneId }));
         reader.appendChild(pre);
       });
   }
@@ -3292,30 +3336,350 @@ PANELS.notes = function (body, meta, head) {
   return function () { /* noop */ };
 };
 
-/** 极简 markdown → 元素（标题/列表/引用/表格/分隔线/代码块）。 */
-function wbMd(md) {
-  var box = wbEl('div', 'md');
-  String(md || '').split(/\r?\n/).forEach(function (line) {
-    var t = line.trim();
-    if (!t) { box.appendChild(wbEl('div', 'md-gap')); return; }
-    if (t === '---') { box.appendChild(wbEl('hr', 'md-hr')); return; }
-    if (t.startsWith('```')) { box.appendChild(wbEl('div', 'md-code', '（代码块）')); return; }
-    var h = t.match(/^(#{1,6})\s+(.*)$/);
-    if (h) { box.appendChild(wbEl('div', 'md-h md-l' + (h[1].length), h[2])); return; }
-    if (t.startsWith('> ')) { box.appendChild(wbEl('div', 'md-q', t.slice(2))); return; }
-    var li = t.match(/^[-*+]\s+(.*)$/);
-    if (li) { box.appendChild(wbEl('div', 'md-li', '· ' + li[1])); return; }
-    if (t.startsWith('|')) { box.appendChild(wbEl('div', 'md-tb', t)); return; }
-    box.appendChild(wbEl('div', 'md-p', t.replace(/^`this\.\w+\s*$/, '')));
+/* ── mermaid：按需加载 + 把 ```mermaid 画成真图 ─────────────────────
+ *
+ * 为什么不塞进 bundle.js：mermaid.min.js ~3MB，绝大多数 md 没有图。
+ * 第一次碰到 mermaid 块时再拉 /workbench/mermaid.min.js（或独立页 /mermaid.min.js）。
+ * 渲染用 mermaid.render() 拿 SVG 字符串塞进节点 —— SVG 自带样式，shadow root 里也看得见。
+ */
+var _wbMermaidPromise = null;
+var _wbMermaidQueued = false;
+var _wbMermaidSeq = 0;
+
+function wbLoadMermaid() {
+  if (typeof window !== 'undefined' && window.mermaid) {
+    return Promise.resolve(window.mermaid);
+  }
+  if (_wbMermaidPromise) return _wbMermaidPromise;
+  _wbMermaidPromise = new Promise(function (resolve, reject) {
+    // DSH 宿主可能有 AMD define —— mermaid 的 UMD 会走 define() 而不挂 window.mermaid。
+    // 加载期间临时摘掉 define.amd，逼它走 global 分支。
+    var prevDefine = window.define;
+    var yanked = false;
+    if (typeof prevDefine === 'function' && prevDefine.amd) {
+      window.define = undefined;
+      yanked = true;
+    }
+    function restoreDefine() {
+      if (yanked) {
+        try { window.define = prevDefine; } catch (e) { /* ignore */ }
+        yanked = false;
+      }
+    }
+    var s = document.createElement('script');
+    s.src = wbBase() + '/mermaid.min.js';
+    s.async = true;
+    s.onload = function () {
+      restoreDefine();
+      var m = window.mermaid;
+      if (!m) {
+        reject(new Error('mermaid 脚本已加载但 window.mermaid 为空'));
+        return;
+      }
+      try {
+        m.initialize({
+          startOnLoad: false,
+          // 工作台默认深色；SVG 自带样式，shadow root 里也能看
+          theme: 'dark',
+          securityLevel: 'loose',
+          fontFamily: 'ui-sans-serif, system-ui, sans-serif',
+          // htmlLabels=false：用 SVG text，不依赖外部 CSS（嵌在 shadow root 时更稳）
+          flowchart: { htmlLabels: false, curve: 'basis' },
+        });
+      } catch (e) { /* initialize 重复调用会抛，忽略 */ }
+      resolve(m);
+    };
+    s.onerror = function () {
+      restoreDefine();
+      _wbMermaidPromise = null;
+      reject(new Error('加载 mermaid.min.js 失败（' + s.src + '）'));
+    };
+    document.head.appendChild(s);
   });
+  return _wbMermaidPromise;
+}
+
+/** 把 root 里所有未渲染的 .md-mermaid 节点画出来。 */
+function wbRenderMermaid(root) {
+  var scope = root || (typeof window !== 'undefined' && window.__WB_ROOT_EL) || document;
+  var nodes;
+  try {
+    nodes = scope.querySelectorAll ? scope.querySelectorAll('.md-mermaid:not([data-done])') : [];
+  } catch (e) { return; }
+  if (!nodes || !nodes.length) return;
+
+  wbLoadMermaid().then(function (mermaid) {
+    var list = Array.prototype.slice.call(nodes);
+    // 串行 render：mermaid 内部会往 document 塞临时节点，并行容易撞 id
+    var chain = Promise.resolve();
+    list.forEach(function (node) {
+      chain = chain.then(function () {
+        if (node.getAttribute('data-done')) return;
+        var srcEl = node.querySelector('.md-mermaid-src');
+        var src = srcEl ? srcEl.textContent : (node.getAttribute('data-src') || '');
+        if (!src || !String(src).trim()) {
+          node.setAttribute('data-done', '1');
+          return;
+        }
+        _wbMermaidSeq += 1;
+        var id = 'wb-mmd-' + _wbMermaidSeq + '-' + Date.now().toString(36);
+        return Promise.resolve(mermaid.render(id, src)).then(function (out) {
+          var svg = (out && out.svg) != null ? out.svg : out;
+          node.innerHTML = typeof svg === 'string' ? svg : '';
+          node.setAttribute('data-done', '1');
+          if (out && typeof out.bindFunctions === 'function') {
+            try { out.bindFunctions(node); } catch (e) { /* ignore */ }
+          }
+        }).catch(function (err) {
+          node.innerHTML = '';
+          var pre = wbEl('pre', 'md-code md-mermaid-err',
+            'mermaid 渲染失败：' + ((err && err.message) || err) + '\n\n' + src);
+          node.appendChild(pre);
+          node.setAttribute('data-done', '1');
+        });
+      });
+    });
+    return chain;
+  }).catch(function (err) {
+    Array.prototype.forEach.call(nodes, function (node) {
+      if (node.getAttribute('data-done')) return;
+      var srcEl = node.querySelector('.md-mermaid-src');
+      var src = srcEl ? srcEl.textContent : '';
+      node.innerHTML = '';
+      node.appendChild(wbEl('pre', 'md-code', src));
+      node.appendChild(wbEl('div', 'md-mermaid-err-note',
+        '（流程图库加载失败：' + ((err && err.message) || err) + '）'));
+      node.setAttribute('data-done', '1');
+    });
+  });
+}
+
+/** 批量调度：同一次 md 解析里可能有多块 mermaid，合并成一次渲染。 */
+function wbScheduleMermaid() {
+  if (_wbMermaidQueued) return;
+  _wbMermaidQueued = true;
+  setTimeout(function () {
+    _wbMermaidQueued = false;
+    wbRenderMermaid();
+  }, 0);
+}
+
+function wbMermaidBlock(code) {
+  var wrap = wbEl('div', 'md-mermaid');
+  // 源码放 hidden pre，避免 data-attr 吃换行/引号
+  var src = document.createElement('pre');
+  src.className = 'md-mermaid-src';
+  src.hidden = true;
+  src.textContent = code;
+  wrap.appendChild(src);
+  wrap.appendChild(wbEl('div', 'md-mermaid-pending', '流程图渲染中…'));
+  wbScheduleMermaid();
+  return wrap;
+}
+
+/**
+ * 把一行文本写进 el，并把 Obsidian 风格的 [[目标|别名]] 变成可点链接。
+ * opts: { fromPath, scene }
+ */
+/** 行内 markdown：[[wikilink]]、**粗体**、*斜体*、`代码`（可嵌套 wikilink 在强调里） */
+function wbFillInline(el, text, opts) {
+  opts = opts || {};
+  var s = String(text == null ? '' : text);
+  wbAppendInline(el, s, opts);
+  if (!s && !el.childNodes.length) el.textContent = '';
+}
+
+function wbMakeWikilink(inner, opts) {
+  var pipe = inner.indexOf('|');
+  var targetRaw = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
+  var label = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim();
+  var hash = '';
+  var hashIdx = targetRaw.indexOf('#');
+  if (hashIdx >= 0) {
+    hash = targetRaw.slice(hashIdx + 1).trim();
+    targetRaw = targetRaw.slice(0, hashIdx).trim();
+  }
+  var a = document.createElement('a');
+  a.className = 'md-wikilink';
+  a.href = '#';
+  a.textContent = label || targetRaw || ('[[' + inner + ']]');
+  a.setAttribute('data-wiki-target', targetRaw);
+  if (hash) a.setAttribute('data-wiki-hash', hash);
+  a.title = '打开：' + (targetRaw || label);
+  a.addEventListener('click', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    var t = this.getAttribute('data-wiki-target') || '';
+    var h = this.getAttribute('data-wiki-hash') || '';
+    if (typeof window.wbOpenWikilink === 'function') {
+      window.wbOpenWikilink(t, {
+        fromPath: opts.fromPath || '',
+        scene: opts.scene || '',
+        hash: h,
+      });
+    } else {
+      console.warn('[wb] wbOpenWikilink 未就绪：', t);
+    }
+  });
+  return a;
+}
+
+/** 在 s[from..] 找 mark 的闭合位置；不允许跨行；内容非空 */
+function wbFindClose(s, from, mark) {
+  var n = s.length;
+  var mlen = mark.length;
+  var j = from;
+  while (j < n) {
+    if (s.charAt(j) === '\n') return -1;
+    if (s.substr(j, mlen) === mark) {
+      if (j === from) return -1; // 空内容
+      return j;
+    }
+    j++;
+  }
+  return -1;
+}
+
+function wbAppendInline(el, s, opts) {
+  if (!s) return;
+  var i = 0;
+  var n = s.length;
+  while (i < n) {
+    var c = s.charAt(i);
+    var c2 = i + 1 < n ? s.charAt(i + 1) : '';
+
+    // [[wikilink]]
+    if (c === '[' && c2 === '[') {
+      var wend = s.indexOf(']]', i + 2);
+      if (wend > i + 2 && s.slice(i + 2, wend).indexOf('\n') < 0) {
+        el.appendChild(wbMakeWikilink(s.slice(i + 2, wend), opts));
+        i = wend + 2;
+        continue;
+      }
+    }
+
+    // `inline code`
+    if (c === '`') {
+      var cend = wbFindClose(s, i + 1, '`');
+      if (cend > 0) {
+        var code = document.createElement('code');
+        code.className = 'md-inline-code';
+        code.textContent = s.slice(i + 1, cend);
+        el.appendChild(code);
+        i = cend + 1;
+        continue;
+      }
+    }
+
+    // **bold** 或 __bold__
+    if ((c === '*' && c2 === '*') || (c === '_' && c2 === '_')) {
+      var bmark = c + c;
+      var bend = wbFindClose(s, i + 2, bmark);
+      if (bend > 0) {
+        var strong = document.createElement('strong');
+        strong.className = 'md-strong';
+        wbAppendInline(strong, s.slice(i + 2, bend), opts);
+        el.appendChild(strong);
+        i = bend + 2;
+        continue;
+      }
+    }
+
+    // *italic* 或 _italic_（单字符，且不成对成 ** / __）
+    if ((c === '*' || c === '_') && c2 !== c) {
+      var imark = c;
+      var iend = wbFindClose(s, i + 1, imark);
+      // 闭合处不能是 ** / __ 的一部分（如 ***）
+      if (iend > 0 && s.charAt(iend + 1) !== imark) {
+        // 内容里若紧跟同字符开了强调，仍允许；排除纯空白
+        var inner = s.slice(i + 1, iend);
+        if (inner.trim()) {
+          var em = document.createElement('em');
+          em.className = 'md-em';
+          wbAppendInline(em, inner, opts);
+          el.appendChild(em);
+          i = iend + 1;
+          continue;
+        }
+      }
+    }
+
+    // 普通文本：攒到下一个可能的特殊字符
+    var start = i;
+    i++;
+    while (i < n) {
+      var ch = s.charAt(i);
+      if (ch === '[' || ch === '`' || ch === '*' || ch === '_') break;
+      i++;
+    }
+    el.appendChild(document.createTextNode(s.slice(start, i)));
+  }
+}
+
+/** 极简 markdown → 元素（标题/列表/引用/表格/分隔线/代码块/mermaid/wikilink/粗体）。
+ *  opts: { fromPath, scene } —— 给 [[wikilink]] 解析跳转用
+ */
+function wbMd(md, opts) {
+  opts = opts || {};
+  var box = wbEl('div', 'md');
+  var lines = String(md || '').split(/\r?\n/);
+  var i = 0;
+  while (i < lines.length) {
+    var line = lines[i];
+    var t = line.trim();
+    if (!t) { box.appendChild(wbEl('div', 'md-gap')); i++; continue; }
+    if (t === '---') { box.appendChild(wbEl('hr', 'md-hr')); i++; continue; }
+    if (t.startsWith('```')) {
+      var lang = t.slice(3).trim().toLowerCase().split(/\s+/)[0] || '';
+      var buf = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) { buf.push(lines[i]); i++; }
+      if (i < lines.length) i++;
+      var code = buf.join('\n');
+      if (lang === 'mermaid') {
+        box.appendChild(wbMermaidBlock(code));
+      } else {
+        box.appendChild(wbEl('pre', 'md-code', code));
+      }
+      continue;
+    }
+    var h = t.match(/^(#{1,6})\s+(.*)$/);
+    if (h) {
+      var hd = wbEl('div', 'md-h md-l' + Math.min(h[1].length, 3));
+      wbFillInline(hd, h[2], opts);
+      box.appendChild(hd);
+      i++; continue;
+    }
+    if (t.startsWith('> ')) {
+      var q = wbEl('div', 'md-q');
+      wbFillInline(q, t.slice(2), opts);
+      box.appendChild(q);
+      i++; continue;
+    }
+    var li = t.match(/^[-*+]\s+(.*)$/) || t.match(/^\d+\.\s+(.*)$/);
+    if (li) {
+      var item = wbEl('div', 'md-li');
+      item.appendChild(document.createTextNode('· '));
+      wbFillInline(item, li[1], opts);
+      box.appendChild(item);
+      i++; continue;
+    }
+    if (t.startsWith('|')) { box.appendChild(wbEl('div', 'md-tb', t)); i++; continue; }
+    var p = wbEl('div', 'md-p');
+    wbFillInline(p, t, opts);
+    box.appendChild(p);
+    i++;
+  }
   return box;
 }
 
 /**
  * markdown → 元素，**表格画成真表格**（wbMd 把 | 行画成纯文本，太难读）。
  * 台账那种一行一列的东西，用这个。
+ * opts 同 wbMd（fromPath / scene），透传给内嵌段落和单元格里的 wikilink。
  */
-function wbMdTable(md) {
+function wbMdTable(md, opts) {
+  opts = opts || {};
   var box = wbEl('div', 'md md-tbl-wrap');
   var lines = String(md || '').split(/\r?\n/);
   var i = 0;
@@ -3325,7 +3689,7 @@ function wbMdTable(md) {
       // 非表格的一段 ⇒ 攒起来交给 wbMd
       var chunk = [];
       while (i < lines.length && !lines[i].trim().startsWith('|')) { chunk.push(lines[i]); i++; }
-      if (chunk.join('').trim()) box.appendChild(wbMd(chunk.join('\n')));
+      if (chunk.join('').trim()) box.appendChild(wbMd(chunk.join('\n'), opts));
       continue;
     }
     // 一段连续的 | 行 ⇒ 一张表
@@ -3341,13 +3705,21 @@ function wbMdTable(md) {
     var table = wbEl('table', 'md-tbl');
     var thead = wbEl('thead');
     var trh = wbEl('tr');
-    rows[0].forEach(function (c) { trh.appendChild(wbEl('th', '', c)); });
+    rows[0].forEach(function (c) {
+      var th = wbEl('th');
+      wbFillInline(th, c, opts);
+      trh.appendChild(th);
+    });
     thead.appendChild(trh);
     table.appendChild(thead);
     var tbody = wbEl('tbody');
     rows.slice(1).forEach(function (r) {
       var tr = wbEl('tr');
-      r.forEach(function (c) { tr.appendChild(wbEl('td', '', c)); });
+      r.forEach(function (c) {
+        var td = wbEl('td');
+        wbFillInline(td, c, opts);
+        tr.appendChild(td);
+      });
       tbody.appendChild(tr);
     });
     table.appendChild(tbody);
@@ -3355,6 +3727,12 @@ function wbMdTable(md) {
   }
   return box;
 }
+window.wbMd = wbMd;
+window.wbMdTable = wbMdTable;
+window.wbFillInline = wbFillInline;
+window.wbRenderMermaid = wbRenderMermaid;
+window.wbScheduleMermaid = wbScheduleMermaid;
+
 
 /* ── 14. dashboard：仪表盘（五套机制的状态 + 现在该做什么） ─────── */
 PANELS.dashboard = function (body, meta, head) {

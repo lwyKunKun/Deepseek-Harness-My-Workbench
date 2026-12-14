@@ -511,6 +511,80 @@ function sceneWriteRoots(sc) {
  * 新建文件夹 / 新建文件。
  * 权限和「上传文件」同一套分档判定（自己的地盘才能建，别人的地盘 = 越界）。
  */
+
+/**
+ * 写回已有文本文件（Markdown 编辑器「保存」用）。
+ * 权限：必须在 fsAllowed 内；若带了 scene，还得在该场景的可写根（项目目录 / 项目记忆）里。
+ */
+function handleFsWrite(res, body) {
+  const rawPath = String(body.path || '').trim();
+  const text = body.text == null ? '' : String(body.text);
+  const scene = String(body.scene || '').trim();
+  if (!rawPath) { sendJson(res, 400, { ok: false, error: '要写哪个文件？' }); return; }
+
+  const abs = fsResolve(rawPath);
+  if (!abs) { sendJson(res, 403, { ok: false, error: '这个文件不在允许范围内' }); return; }
+
+  let st;
+  try { st = fs.statSync(abs); } catch (e) {
+    sendJson(res, 404, { ok: false, error: '文件不存在' }); return;
+  }
+  if (!st.isFile()) { sendJson(res, 400, { ok: false, error: '不是文件' }); return; }
+
+  // 只许写文本类（防误写二进制）
+  const ext = path.extname(abs).slice(1).toLowerCase();
+  const TEXT_OK = new Set(['md', 'markdown', 'txt', 'json', 'yml', 'yaml', 'csv', 'tsv', 'html', 'css', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'py', 'sh', 'toml', 'ini', 'log', '']);
+  if (ext && !TEXT_OK.has(ext)) {
+    sendJson(res, 400, { ok: false, error: '这类文件不让在线改（.' + ext + '）' }); return;
+  }
+  if (st.size > FS_READ_MAX && text.length > FS_READ_MAX) {
+    sendJson(res, 413, { ok: false, error: '内容太大' }); return;
+  }
+
+  let sc = null;
+  if (scene) {
+    sc = getScene(scene);
+    if (!sc) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + scene }); return; }
+    const roots = sceneWriteRoots(sc);
+    const inRoot = roots.some((r) => abs === r || abs.startsWith(r + path.sep));
+    if (!inRoot) {
+      sendJson(res, 403, { ok: false, error: '只能写这个角色自己的目录里的文件' }); return;
+    }
+    const rel = (abs === PATHS.root || abs.startsWith(PATHS.root + path.sep))
+      ? path.relative(PATHS.root, abs).split(path.sep).join('/')
+      : abs;
+    const v = authority.check(rel, scene);
+    if (!v.allowed) {
+      sendJson(res, 403, { ok: false, error: v.why, verdict: v }); return;
+    }
+  }
+
+  try {
+    fs.writeFileSync(abs, text, 'utf8');
+  } catch (e) {
+    sendJson(res, 500, { ok: false, error: '写不进去：' + (e && e.message || e) }); return;
+  }
+
+  const relLog = (abs === PATHS.root || abs.startsWith(PATHS.root + path.sep))
+    ? path.relative(PATHS.root, abs).split(path.sep).join('/')
+    : abs;
+  try {
+    writelog.appendApiWrite({
+      path: relLog, scene: scene || '', sceneName: (sc && sc.name) || '',
+      at: Date.now(), time: Date.now(),
+      op: 'write', content: text.length > 4000 ? text.slice(0, 4000) + '…' : text,
+    });
+    if (scene) {
+      actlog.append({
+        scene, actor: 'user', action: '保存文件', target: relLog,
+        detail: { 字节: Buffer.byteLength(text, 'utf8') },
+      });
+    }
+  } catch (e) { /* 留痕失败不挡保存 */ }
+
+  sendJson(res, 200, { ok: true, path: abs, size: Buffer.byteLength(text, 'utf8') });
+}
+
 function handleFsCreate(res, body) {
   const scene = String(body.scene || '').trim();
   const kind = body.kind === 'file' ? 'file' : 'dir';
@@ -1497,6 +1571,13 @@ export async function handleRequest(req, res) {
       handleFsCreate(res, body);
       return;
     }
+    if (p === '/api/fs/write' && req.method === 'POST') {
+      let body = {};
+      try { body = JSON.parse((await readBody(req)) || '{}'); } catch (e) { body = {}; }
+      handleFsWrite(res, body);
+      return;
+    }
+
     // ── 删除文件 / 文件夹（移回收站，不真删）────────────────────
     if (p === '/api/fs/delete' && req.method === 'POST') {
       let body = {};

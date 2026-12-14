@@ -953,8 +953,16 @@ function ftSession(path, scene) {
   });
 }
 
-/** 点开一个文件 ⇒ 弹个窗看前几百行（二进制就不给看）。 */
-function wbFilePreview(path, name) {
+/** 点开一个文件 ⇒ 弹窗。
+ *  · .md ⇒ Markdown 阅读器/编辑器（预览渲染 + 源码编辑 + 可保存）
+ *  · 其它 ⇒ 原有预览（图/PDF/纯文本）
+ * opts.scene：可选，保存时带上场景 id（权限按场景地盘判）
+ */
+function wbFilePreview(path, name, opts) {
+  opts = opts || {};
+  var isMd = /\.md$/i.test(String(name || '')) || /\.md$/i.test(String(path || ''));
+  if (isMd) { wbMdEditor(path, name, opts); return; }
+
   var overlay = document.createElement('div');
   overlay.className = 'dialog open';
   var card = document.createElement('div');
@@ -986,6 +994,291 @@ function wbFilePreview(path, name) {
     if (!r || !r.ok) { body.textContent = '读不了：' + (r && r.error || '未知'); return; }
     body.textContent = '';
     wbFillPreview(body, r, name, { size: 'dialog' });
+  });
+}
+
+/**
+ * Markdown 弹窗编辑器：默认预览，可切源码编辑并保存。
+ * 渲染优先用 panels.js 的 wbMdTable（表格真表）；没有就用本地简易渲染。
+ */
+function wbMdEditor(path, name, opts) {
+  opts = opts || {};
+  var scene = opts.scene || (typeof STATE !== 'undefined' && STATE.open) || '';
+  var overlay = document.createElement('div');
+  overlay.className = 'dialog open';
+  var card = document.createElement('div');
+  card.className = 'dialog-card md-editor-card';
+  overlay.appendChild(card);
+
+  var head = document.createElement('div');
+  head.className = 'md-editor-head';
+  var h = document.createElement('h3');
+  h.textContent = name || 'Markdown';
+  head.appendChild(h);
+  var pathEl = document.createElement('p');
+  pathEl.className = 'dialog-p md-editor-path';
+  pathEl.textContent = path;
+  head.appendChild(pathEl);
+  card.appendChild(head);
+
+  var tools = document.createElement('div');
+  tools.className = 'md-editor-tools';
+  var tabPreview = document.createElement('button');
+  tabPreview.className = 'chip solid';
+  tabPreview.textContent = '预览';
+  var tabEdit = document.createElement('button');
+  tabEdit.className = 'chip';
+  tabEdit.textContent = '编辑';
+  var status = document.createElement('span');
+  status.className = 'md-editor-status';
+  status.textContent = '读取中…';
+  tools.appendChild(tabPreview);
+  tools.appendChild(tabEdit);
+  tools.appendChild(status);
+  card.appendChild(tools);
+
+  var body = document.createElement('div');
+  body.className = 'md-editor-body';
+  var preview = document.createElement('div');
+  preview.className = 'md-editor-preview md';
+  var editor = document.createElement('textarea');
+  editor.className = 'md-editor-ta';
+  editor.spellcheck = false;
+  editor.placeholder = 'Markdown 源码…';
+  editor.style.display = 'none';
+  body.appendChild(preview);
+  body.appendChild(editor);
+  card.appendChild(body);
+
+  var actions = document.createElement('div');
+  actions.className = 'dialog-actions';
+  var saveBtn = document.createElement('button');
+  saveBtn.className = 'chip solid';
+  saveBtn.textContent = '保存';
+  saveBtn.disabled = true;
+  var close = document.createElement('button');
+  close.className = 'chip';
+  close.textContent = '关上';
+  actions.appendChild(saveBtn);
+  actions.appendChild(close);
+  card.appendChild(actions);
+
+  wbRoot().appendChild(overlay);
+
+  var mode = 'preview'; // preview | edit
+  var original = '';
+  var dirty = false;
+  var loaded = false;
+
+  function setMode(m) {
+    mode = m;
+    if (m === 'preview') {
+      tabPreview.className = 'chip solid';
+      tabEdit.className = 'chip';
+      editor.style.display = 'none';
+      preview.style.display = 'block';
+      renderPreview(editor.value);
+    } else {
+      tabPreview.className = 'chip';
+      tabEdit.className = 'chip solid';
+      preview.style.display = 'none';
+      editor.style.display = 'block';
+      editor.focus();
+    }
+  }
+
+  function renderPreview(text) {
+    preview.innerHTML = '';
+    var node = null;
+    var mdOpts = { fromPath: path, scene: scene };
+    if (typeof window.wbMdTable === 'function') node = window.wbMdTable(text, mdOpts);
+    else if (typeof window.wbMd === 'function') node = window.wbMd(text, mdOpts);
+    else node = wbMdLite(text, mdOpts);
+    if (node) preview.appendChild(node);
+    // 节点已挂上 DOM 再触发 mermaid（wbMd 内部也有 schedule，这里再兜一次）
+    if (typeof window.wbRenderMermaid === 'function') {
+      window.wbRenderMermaid(preview);
+    } else if (typeof window.wbScheduleMermaid === 'function') {
+      window.wbScheduleMermaid();
+    }
+  }
+
+  /** 本地兜底：比纯 <pre> 好读一点的 md 渲染 */
+  function wbMdLite(md, mdOpts) {
+    mdOpts = mdOpts || { fromPath: path, scene: scene };
+    var box = document.createElement('div');
+    box.className = 'md';
+    var lines = String(md || '').split(/\r?\n/);
+    var i = 0;
+    function fill(el, text) {
+      if (typeof window.wbFillInline === 'function') window.wbFillInline(el, text, mdOpts);
+      else el.textContent = text;
+    }
+    while (i < lines.length) {
+      var line = lines[i];
+      var t = line.trim();
+      if (!t) { var g = document.createElement('div'); g.className = 'md-gap'; box.appendChild(g); i++; continue; }
+      if (t === '---') { var hr = document.createElement('hr'); hr.className = 'md-hr'; box.appendChild(hr); i++; continue; }
+      if (t.startsWith('```')) {
+        var lang = t.slice(3).trim().toLowerCase().split(/\s+/)[0] || '';
+        var buf = [];
+        i++;
+        while (i < lines.length && !lines[i].trim().startsWith('```')) { buf.push(lines[i]); i++; }
+        if (i < lines.length) i++; // closing fence
+        var codeText = buf.join('\n');
+        if (lang === 'mermaid') {
+          var mwrap = document.createElement('div');
+          mwrap.className = 'md-mermaid';
+          var msrc = document.createElement('pre');
+          msrc.className = 'md-mermaid-src';
+          msrc.hidden = true;
+          msrc.textContent = codeText;
+          mwrap.appendChild(msrc);
+          var pend = document.createElement('div');
+          pend.className = 'md-mermaid-pending';
+          pend.textContent = '流程图渲染中…';
+          mwrap.appendChild(pend);
+          box.appendChild(mwrap);
+        } else {
+          var code = document.createElement('pre');
+          code.className = 'md-code';
+          code.textContent = codeText;
+          box.appendChild(code);
+        }
+        continue;
+      }
+      var hm = t.match(/^(#{1,6})\s+(.*)$/);
+      if (hm) {
+        var hd = document.createElement('div');
+        hd.className = 'md-h md-l' + Math.min(hm[1].length, 3);
+        fill(hd, hm[2]);
+        box.appendChild(hd); i++; continue;
+      }
+      if (t.startsWith('> ')) {
+        var q = document.createElement('div'); q.className = 'md-q';
+        fill(q, t.slice(2));
+        box.appendChild(q); i++; continue;
+      }
+      var lim = t.match(/^[-*+]\s+(.*)$/) || t.match(/^\d+\.\s+(.*)$/);
+      if (lim) {
+        var li = document.createElement('div'); li.className = 'md-li';
+        li.appendChild(document.createTextNode('· '));
+        fill(li, lim[1]);
+        box.appendChild(li); i++; continue;
+      }
+      if (t.startsWith('|')) {
+        var rows = [];
+        while (i < lines.length && lines[i].trim().startsWith('|')) {
+          var raw = lines[i].trim().replace(/^\|/, '').replace(/\|$/, '');
+          var cells = raw.split('|').map(function (c) { return c.trim(); });
+          if (!cells.every(function (c) { return /^:?-{2,}:?$/.test(c); })) rows.push(cells);
+          i++;
+        }
+        if (rows.length) {
+          var table = document.createElement('table');
+          table.className = 'md-tbl';
+          rows.forEach(function (r, ri) {
+            var tr = document.createElement('tr');
+            r.forEach(function (c) {
+              var cell = document.createElement(ri === 0 ? 'th' : 'td');
+              fill(cell, c);
+              tr.appendChild(cell);
+            });
+            table.appendChild(tr);
+          });
+          var wrap = document.createElement('div');
+          wrap.className = 'md-tbl-wrap';
+          wrap.appendChild(table);
+          box.appendChild(wrap);
+        }
+        continue;
+      }
+      var p = document.createElement('div');
+      p.className = 'md-p';
+      fill(p, t);
+      box.appendChild(p);
+      i++;
+    }
+    return box;
+  }
+
+  function markDirty() {
+    dirty = editor.value !== original;
+    saveBtn.disabled = !dirty || !loaded;
+    status.textContent = !loaded ? '读取中…' : (dirty ? '未保存' : '已保存');
+  }
+
+  tabPreview.addEventListener('click', function () { setMode('preview'); });
+  tabEdit.addEventListener('click', function () { setMode('edit'); });
+  editor.addEventListener('input', markDirty);
+
+  function shut() {
+    if (dirty && !confirm('有未保存的修改，确定关上？')) return;
+    if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+  }
+  close.addEventListener('click', shut);
+  overlay.addEventListener('click', function (e) { if (e.target === overlay) shut(); });
+
+  saveBtn.addEventListener('click', function () {
+    if (!loaded) return;
+    saveBtn.disabled = true;
+    status.textContent = '保存中…';
+    var payload = { path: path, text: editor.value };
+    if (scene) payload.scene = scene;
+    api('POST', '/api/fs/write', payload).then(function (r) {
+      if (!r || !r.ok) {
+        status.textContent = '保存失败';
+        wbToast('保存失败：' + ((r && r.error) || '未知'), true);
+        markDirty();
+        return;
+      }
+      original = editor.value;
+      dirty = false;
+      markDirty();
+      wbToast('已保存 ' + (name || ''));
+      if (mode === 'preview') renderPreview(editor.value);
+    }).catch(function (e) {
+      status.textContent = '保存失败';
+      wbToast('保存失败：' + (e && e.message || e), true);
+      markDirty();
+    });
+  });
+
+  // Cmd/Ctrl+S 保存
+  function onKey(e) {
+    if ((e.metaKey || e.ctrlKey) && e.key === 's') {
+      e.preventDefault();
+      if (!saveBtn.disabled) saveBtn.click();
+    }
+    if (e.key === 'Escape') shut();
+  }
+  document.addEventListener('keydown', onKey);
+  var _remove = overlay.parentNode && overlay;
+  var obs = new MutationObserver(function () {
+    if (!overlay.parentNode) {
+      document.removeEventListener('keydown', onKey);
+      obs.disconnect();
+    }
+  });
+  obs.observe(document.body, { childList: true, subtree: true });
+
+  api('GET', '/api/fs/read?path=' + encodeURIComponent(path)).then(function (r) {
+    if (!r || !r.ok) {
+      status.textContent = '读不了';
+      preview.textContent = '读不了：' + (r && r.error || '未知');
+      return;
+    }
+    if (r.binary) {
+      status.textContent = '二进制';
+      preview.textContent = '（这不是文本 Markdown）';
+      return;
+    }
+    original = String(r.text || '');
+    editor.value = original;
+    loaded = true;
+    dirty = false;
+    markDirty();
+    setMode('preview');
   });
 }
 
@@ -1073,7 +1366,137 @@ function wbSizeText(n) {
   return (n / 1024 / 1024).toFixed(1) + ' MB';
 }
 window.wbFillPreview = wbFillPreview;
+window.wbFilePreview = wbFilePreview;
+window.wbMdEditor = wbMdEditor;
 window.wbSizeText = wbSizeText;
+window.wbOpenWikilink = wbOpenWikilink;
+
+/**
+ * 解析并打开 Obsidian 风格 wikilink：[[页面名]] / [[路径/页面|别名]]。
+ * 策略（对齐 llm-wiki 约定）：
+ *   1. 目标带 / ⇒ 当路径：在 wiki 根、当前目录下试 target.md / target/index.md
+ *   2. 否则按**文件名精确匹配** target.md（跨目录，像 Obsidian 一样）
+ *   3. 找到就用 wbFilePreview 打开；找不到 toast 提示
+ */
+function wbOpenWikilink(target, opts) {
+  opts = opts || {};
+  var raw = String(target || '').trim().replace(/\.md$/i, '');
+  if (!raw) return;
+
+  var fromPath = String(opts.fromPath || '').replace(/\\/g, '/');
+  var scene = opts.scene || '';
+  var leaf = raw.split('/').filter(Boolean).pop() || raw;
+  var isPath = raw.indexOf('/') >= 0;
+
+  function dirOf(p) {
+    var i = p.lastIndexOf('/');
+    return i <= 0 ? '' : p.slice(0, i);
+  }
+  function joinPath(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    return String(a).replace(/\/+$/, '') + '/' + String(b).replace(/^\/+/, '');
+  }
+  /** 从当前文件往上找名为 wiki 的目录；找不到就退到文件所在目录。 */
+  function guessSearchRoot(from) {
+    if (!from) return '.';
+    var parts = from.split('/').filter(Boolean);
+    // 绝对路径保留前导 /
+    var abs = from.charAt(0) === '/';
+    for (var i = parts.length - 1; i >= 0; i--) {
+      if (parts[i] === 'wiki') {
+        var up = parts.slice(0, i + 1).join('/');
+        return abs ? '/' + up : up;
+      }
+      // llmwiki 的 kb 根（wiki 的上一级）也是好搜索范围
+      if (parts[i] === 'kb' && i + 1 < parts.length && parts[i + 1] === 'wiki') {
+        var kb = parts.slice(0, i + 1).join('/');
+        return abs ? '/' + kb : kb;
+      }
+    }
+    return dirOf(from) || '.';
+  }
+
+  var fromDir = dirOf(fromPath);
+  var root = guessSearchRoot(fromPath);
+
+  // 场景若绑了 projectRoot，优先用它（更贴近 vault 根）
+  var sc = null;
+  if (scene && typeof STATE !== 'undefined' && Array.isArray(STATE.scenes)) {
+    for (var si = 0; si < STATE.scenes.length; si++) {
+      if (STATE.scenes[si] && STATE.scenes[si].id === scene) { sc = STATE.scenes[si]; break; }
+    }
+  }
+  if (sc && sc.projectRoot) root = String(sc.projectRoot);
+
+  function scoreHit(row) {
+    if (!row || row.isDir) return -1;
+    if (!/\.md$/i.test(row.name || '')) return -1;
+    var base = String(row.name).replace(/\.md$/i, '');
+    var rel = String(row.rel || row.path || '').replace(/\\/g, '/').replace(/\.md$/i, '');
+    var score = 0;
+    if (base === leaf) score += 100;
+    if (base === 'index' && (rel === raw + '/index' || rel.endsWith('/' + raw + '/index'))) score += 90;
+    if (rel === raw || rel.endsWith('/' + raw)) score += 80;
+    // 同目录加分
+    if (fromDir && String(row.path || '').replace(/\\/g, '/').indexOf(fromDir + '/') === 0) score += 20;
+    // 路径型链接：rel 必须对得上
+    if (isPath) {
+      if (rel === raw || rel === raw + '/index') score += 50;
+      else if (rel.endsWith('/' + raw) || rel.endsWith('/' + raw + '/index')) score += 30;
+      else if (base !== leaf && base !== 'index') return -1;
+    }
+    return score;
+  }
+
+  function openHit(hit) {
+    if (!hit) {
+      wbToast('找不到链接：[[' + raw + ']]', true);
+      return;
+    }
+    var name = hit.name || (leaf + '.md');
+    var p = hit.path;
+    if (typeof wbFilePreview === 'function') {
+      wbFilePreview(p, name, { scene: scene });
+    } else if (typeof window.wbFilePreview === 'function') {
+      window.wbFilePreview(p, name, { scene: scene });
+    }
+  }
+
+  // 先用文件名搜索（覆盖绝大多数 [[页面名]]）
+  api('GET', '/api/fs/search?dir=' + encodeURIComponent(root)
+    + '&q=' + encodeURIComponent(leaf)
+    + '&max=80').then(function (r) {
+    var rows = (r && r.rows) || [];
+    var best = null;
+    var bestScore = 0;
+    rows.forEach(function (row) {
+      var s = scoreHit(row);
+      if (s > bestScore) { bestScore = s; best = row; }
+    });
+    if (best && bestScore > 0) {
+      openHit(best);
+      return;
+    }
+    // 路径型：再在当前目录试一次精确名
+    if (isPath && fromDir) {
+      return api('GET', '/api/fs/search?dir=' + encodeURIComponent(fromDir)
+        + '&q=' + encodeURIComponent(leaf)
+        + '&max=40').then(function (r2) {
+        var rows2 = (r2 && r2.rows) || [];
+        var hit2 = null; var sc2 = 0;
+        rows2.forEach(function (row) {
+          var s = scoreHit(row);
+          if (s > sc2) { sc2 = s; hit2 = row; }
+        });
+        openHit(sc2 > 0 ? hit2 : null);
+      });
+    }
+    openHit(null);
+  }).catch(function (e) {
+    wbToast('解析链接失败：' + (e && e.message || e), true);
+  });
+}
 
 /* ── 右键菜单的动作：改名 / 换分类 ──────────────────────────────── */
 /** 改分类名 ⇒ 该分类下所有场景的 category 都跟着改。 */
