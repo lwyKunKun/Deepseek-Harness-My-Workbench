@@ -5,11 +5,13 @@
 //   写法跟 territory.json 同款：原子写（tmp + rename），绝不留半截文件。
 //
 // 行结构：
-//   { id, date, createdAt, text, tags, status, advice, adviceAt, advicePending, pendingAt }
+//   { id, date, createdAt, text, tags, status, advice, adviceAt, advicePending, pendingAt, rounds }
 //   · id      全局自增，删了不复用（表里「ID」列显示；「序号」是当前筛选下的行号）
 //   · status  新想法 → 跟进中 → 已转交 / 放弃（界面随便改，这里不拦）
 //   · advice  AI 建议 —— 场景 AI 通过 POST /api/ideas/advice 写回
 //   · advicePending  派了单还没交卷的等待标记（界面画 ⏳，有它就自动轮询）
+//   · rounds  接着聊的对话轮次 [{ at, user, ai }] —— 场景 AI 每答完一轮 POST /api/ideas/round 记一条，
+//             详情弹层按轮展示；user=主人这轮说的话，ai=AI 这轮回复的要点
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +32,14 @@ function dbPath(scene) {
 function load(scene) {
   try {
     const j = JSON.parse(fs.readFileSync(dbPath(scene), 'utf8'));
-    if (j && Array.isArray(j.rows)) return j;
+    if (j && Array.isArray(j.rows)) {
+      // rounds 字段比库里部分行年长（2026-12-13 加的）—— 读到就补上，
+      // list 才能保证每行都带 rounds，不用等第一次 appendRound 才自愈
+      for (const r of j.rows) {
+        if (!Array.isArray(r.rounds)) r.rounds = [];
+      }
+      return j;
+    }
   } catch (e) { /* 还没有 = 空库 */ }
   return { version: 1, nextId: 1, rows: [] };
 }
@@ -172,6 +181,7 @@ export function add(scene, text, tags) {
     adviceAt: 0,
     advicePending: false,
     pendingAt: 0,
+    rounds: [],
   };
   db.nextId = row.id + 1;
   db.rows.push(row);
@@ -213,6 +223,27 @@ export function setAdvice(scene, id, advice) {
   row.pendingAt = 0;
   save(scene, db);
   return { ok: true, row };
+}
+
+/**
+ * 记一轮「接着聊」的对话（场景 AI 每答完一轮 POST 一次，只追加不改旧轮次）。
+ * user = 主人这轮说的话（必填）；ai = 这轮回复的要点（可空）。
+ * 返回 n = 这是该想法的第几轮。
+ */
+export function appendRound(scene, id, { user, ai } = {}) {
+  const db = load(scene);
+  const row = rowOf(db, id);
+  if (!row) return { ok: false, error: '没有这条想法：#' + id };
+  const u = String(user || '').trim();
+  const a = String(ai || '').trim();
+  if (!u && !a) return { ok: false, error: '这一轮是空的 —— 主人的话和你的回复至少记一样' };
+  if (u.length > MAX_TEXT) return { ok: false, error: '主人的话太长（上限 ' + MAX_TEXT + ' 字）—— 写要点，别整段抄原文' };
+  if (a.length > MAX_ADVICE) return { ok: false, error: '回复太长（上限 ' + MAX_ADVICE + ' 字）—— 写要点' };
+  if (!Array.isArray(row.rounds)) row.rounds = [];
+  const round = { at: Date.now(), user: u, ai: a };
+  row.rounds.push(round);
+  save(scene, db);
+  return { ok: true, row, round, n: row.rounds.length };
 }
 
 export function markPending(scene, id, on) {

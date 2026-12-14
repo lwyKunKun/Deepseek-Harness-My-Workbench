@@ -927,8 +927,10 @@ PANELS.ideas = function (body, meta, head) {
     overlay.appendChild(card);
     card.appendChild(wbEl('h3', '', '想法详情 · #' + row.id));
 
+    var rounds = row.rounds || [];
     var bits = ['日期 ' + row.date];
     if (row.createdAt) bits.push('记于 ' + fmtTime(row.createdAt));
+    if (rounds.length) bits.push('接着聊 ' + rounds.length + ' 轮');
     card.appendChild(wbEl('p', 'dialog-p', bits.join(' · ')));
 
     card.appendChild(wbEl('div', 'ideas-detail-label', '想法'));
@@ -945,6 +947,33 @@ PANELS.ideas = function (body, meta, head) {
 
     card.appendChild(wbEl('div', 'ideas-detail-label', '状态'));
     card.appendChild(wbEl('div', 'ideas-detail-text', row.status));
+
+    /* 接着聊的对话轮次：场景 AI 每答完一轮记一条，这里按轮全量铺开 */
+    card.appendChild(wbEl('div', 'ideas-detail-label', '接着聊（' + rounds.length + ' 轮）'));
+    if (rounds.length) {
+      var list = wbEl('div', 'ideas-rounds');
+      rounds.forEach(function (rd, i) {
+        var item = wbEl('div', 'ideas-round');
+        item.appendChild(wbEl('div', 'ideas-round-head',
+          '第 ' + (i + 1) + ' 轮 · ' + fmtTime(rd.at)));
+        if (rd.user) {
+          var u = wbEl('div', 'ideas-round-text');
+          u.appendChild(wbEl('span', 'ideas-round-who me', '我：'));
+          u.appendChild(document.createTextNode(rd.user));
+          item.appendChild(u);
+        }
+        if (rd.ai) {
+          var a = wbEl('div', 'ideas-round-text');
+          a.appendChild(wbEl('span', 'ideas-round-who ai', 'AI：'));
+          a.appendChild(document.createTextNode(rd.ai));
+          item.appendChild(a);
+        }
+        list.appendChild(item);
+      });
+      card.appendChild(list);
+    } else {
+      card.appendChild(wbEl('div', 'ideas-detail-none', '（还没接着聊过 —— 在会话里就这条想法继续聊，每轮都会记到这儿）'));
+    }
 
     card.appendChild(wbEl('div', 'ideas-detail-label', 'AI 建议'));
     if (row.advice) {
@@ -1093,6 +1122,473 @@ PANELS.ideas = function (body, meta, head) {
   }
   load();
   return function () { if (st.poll) { clearInterval(st.poll); st.poll = null; } };
+};
+
+/* ── 3d. scorecard：评分卡（找对象标准：每相处一个人一张卡，逐条打评判标准的分）──
+ * 主表格一行一人：称呼 / 硬性通过 / 红线 / 加分 / 评级（按项目信息 §四 规则算）/ 结论 / 操作。
+ * 点「详情」看全部：硬性 H1–H12 逐项 ✓✗?（可直接点着改）、红线 R1–R5、
+ * 加分 S1–S10 逐项分数＋事由（详情里直接改）。
+ * 标准定义从 /api/partner/scores 带回（HARD_ITEMS / BONUS_ITEMS），不写死在前端。
+ */
+PANELS.scorecard = function (body, meta, head) {
+  var acts = wbHeadActs(head, meta.id);
+  var HARD = {};   // H1 → [名称, 标准]
+  var BONUS = {};  // S1 → [名称, ★?]
+  var VERDICTS = [];
+
+  wbHeadButton(head, '开一张卡', '相处一个人开一张（只要称呼）', function () { addCard(); });
+
+  var tbl = document.createElement('table');
+  tbl.className = 'ideas-tbl scorecard-tbl';
+  var thead = document.createElement('thead');
+  var trh = document.createElement('tr');
+  ['称呼', '硬性 12 项', '红线', '加分', '评级', '结论', '操作'].forEach(function (t) {
+    var th = document.createElement('th');
+    th.textContent = t;
+    trh.appendChild(th);
+  });
+  thead.appendChild(trh);
+  tbl.appendChild(thead);
+  var tbody = document.createElement('tbody');
+  tbl.appendChild(tbody);
+  body.appendChild(tbl);
+
+  function stChip(row, key) {
+    // 硬性单项的 ✓ ✗ ？ 三态（详情里用）
+    var sel = document.createElement('select');
+    sel.className = 'sc-st ' + key;
+    sel.title = HARD[key] ? HARD[key][0] + '：' + HARD[key][1] : key;
+    [['unknown', '？ 待核实'], ['pass', '✓ 过'], ['fail', '✗ 不过']].forEach(function (o) {
+      var opt = document.createElement('option');
+      opt.value = o[0]; opt.textContent = o[1];
+      sel.appendChild(opt);
+    });
+    sel.value = row.hard[key];
+    sel.addEventListener('change', function () {
+      score(row, 'hard', key, sel.value, '');
+    });
+    return sel;
+  }
+
+  function bonusCell(row, key) {
+    // 加分单项：分数选单（-1 待观察 … 5）＋ 事由输入（失焦保存）
+    var wrap = wbEl('div', 'sc-bonus');
+    var sel = document.createElement('select');
+    sel.className = 'sc-score';
+    var opts = [['-1', '待观察']];
+    for (var i = 0; i <= 5; i++) opts.push([String(i), String(i)]);
+    opts.forEach(function (o) {
+      var opt = document.createElement('option');
+      opt.value = o[0]; opt.textContent = o[1];
+      sel.appendChild(opt);
+    });
+    sel.value = String(row.bonus[key].score);
+    var note = document.createElement('input');
+    note.type = 'text';
+    note.className = 'sc-note';
+    note.placeholder = '事由 / 具体的事';
+    note.value = row.bonus[key].note || '';
+    var push = function (v, n) { score(row, 'bonus', key, v, n); };
+    sel.addEventListener('change', function () { push(sel.value, note.value.trim()); });
+    note.addEventListener('change', function () { push(sel.value, note.value.trim()); });
+    wrap.appendChild(sel); wrap.appendChild(note);
+    return wrap;
+  }
+
+  function score(row, kind, key, value, note) {
+    wbApi('POST', '/api/partner/scores/score', { id: row.id, kind: kind, key: key, value: value, note: note })
+      .then(function (r) {
+        if (!r || !r.ok) { wbToast('没记上：' + ((r && r.error) || ''), true); load(); return; }
+        row.hard = r.row.hard; row.red = r.row.red; row.bonus = r.row.bonus;
+        Object.assign(row, r.summary);
+        renderRows(rowsCache);
+      });
+  }
+
+  var rowsCache = [];
+
+  function detail(row) {
+    var root = (typeof window !== 'undefined' && window.__WB_ROOT_EL) || document.body;
+    var overlay = document.createElement('div');
+    overlay.className = 'dialog open';
+    var card = document.createElement('div');
+    card.className = 'dialog-card wide ideas-detail';
+    overlay.appendChild(card);
+    card.appendChild(wbEl('h3', '', '评分卡 · ' + row.name + '（#' + row.id + '）'));
+    card.appendChild(wbEl('p', 'dialog-p', '开卡 ' + new Date(row.createdAt).toLocaleDateString()));
+
+    card.appendChild(wbEl('div', 'ideas-detail-label', '硬性条件（' + row.hardPass + ' 过 / ' + row.hardFail + ' 不过 / ' + row.hardUnknown + ' 待核实）'));
+    var hardList = wbEl('div', 'sc-hard');
+    Object.keys(HARD).forEach(function (key) {
+      var line = wbEl('div', 'sc-hard-line');
+      line.appendChild(wbEl('span', 'sc-key', key));
+      line.appendChild(wbEl('span', 'sc-name', HARD[key][0]));
+      line.appendChild(wbEl('span', 'sc-rule', HARD[key][1]));
+      line.appendChild(stChip(row, key));
+      hardList.appendChild(line);
+    });
+    card.appendChild(hardList);
+
+    card.appendChild(wbEl('div', 'ideas-detail-label', '行为红线（勾上即淘汰）'));
+    var redList = wbEl('div', 'sc-hard');
+    ['R1|说谎', 'R2|出轨暧昧', 'R3|暴力', 'R4|精神打压', 'R5|骗钱'].forEach(function (pair) {
+      var kv = pair.split('|');
+      var on = row.red.some(function (r) { return r.item === kv[0]; });
+      var line = wbEl('div', 'sc-hard-line');
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = on;
+      cb.addEventListener('change', function () {
+        score(row, 'red', kv[0], cb.checked ? 'add' : 'del', '');
+      });
+      line.appendChild(cb);
+      line.appendChild(wbEl('span', 'sc-key', kv[0]));
+      line.appendChild(wbEl('span', 'sc-name', kv[1]));
+      redList.appendChild(line);
+    });
+    card.appendChild(redList);
+
+    card.appendChild(wbEl('div', 'ideas-detail-label', '加分项（0–5 分，★ 关键项低于 3 分即淘汰）当前 ' + row.bonusTotal + ' 分 / ' + row.bonusScored + ' 项已打'));
+    var bonusList = wbEl('div', 'sc-bonus-list');
+    Object.keys(BONUS).forEach(function (key) {
+      var line = wbEl('div', 'sc-bonus-line');
+      line.appendChild(wbEl('span', 'sc-key', key + (BONUS[key][1] ? ' ★' : '')));
+      line.appendChild(wbEl('span', 'sc-name', BONUS[key][0]));
+      line.appendChild(bonusCell(row, key));
+      bonusList.appendChild(line);
+    });
+    card.appendChild(bonusList);
+
+    card.appendChild(wbEl('div', 'ideas-detail-label', '评级（按 §四 规则自动算）'));
+    card.appendChild(wbEl('div', 'ideas-detail-text', row.rating + (row.pending > 0 ? '（还有 ' + row.pending + ' 项待观察）' : '')));
+
+    card.appendChild(wbEl('div', 'ideas-detail-label', '结论（人拍板，可不填）'));
+    var verdictSel = document.createElement('select');
+    verdictSel.className = 'sc-verdict';
+    var blank = document.createElement('option');
+    blank.value = ''; blank.textContent = '（还没下结论）';
+    verdictSel.appendChild(blank);
+    VERDICTS.forEach(function (v) {
+      var o = document.createElement('option');
+      o.value = v; o.textContent = v;
+      verdictSel.appendChild(o);
+    });
+    verdictSel.value = row.verdict || '';
+    verdictSel.addEventListener('change', function () {
+      wbApi('POST', '/api/partner/scores/update', { id: row.id, verdict: verdictSel.value })
+        .then(function (r) { if (!r || !r.ok) wbToast('没记上：' + ((r && r.error) || ''), true); });
+    });
+    card.appendChild(verdictSel);
+
+    var actions = document.createElement('div');
+    actions.className = 'dialog-actions';
+    var close = wbEl('button', 'chip solid', '关闭');
+    actions.appendChild(close);
+    card.appendChild(actions);
+    root.appendChild(overlay);
+    function shut() {
+      if (!overlay.isConnected) return;
+      overlay.remove();
+      document.removeEventListener('keydown', onKey);
+      load();
+    }
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); shut(); } }
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) shut(); });
+    close.addEventListener('click', shut);
+    document.addEventListener('keydown', onKey);
+  }
+
+  function addCard() {
+    wbDialog({
+      title: '开一张评分卡',
+      fields: [{ key: 'name', label: '称呼（以后就认这个）', type: 'text', value: '' }],
+      submitText: '开卡',
+      validate: function (v) { return String(v.name || '').trim() ? '' : '要个称呼'; },
+      onSubmit: function (v) {
+        return wbApi('POST', '/api/partner/scores/add', { name: v.name })
+          .then(function (r) {
+            if (!r || !r.ok) throw new Error((r && r.error) || '没开成');
+            load();
+            return { ok: true };
+          });
+      },
+    });
+  }
+
+  function delCard(row) {
+    wbDialog({
+      title: '删掉 ' + row.name + ' 的卡？',
+      desc: '删掉会进回收站（backend/data/trash/partner/），能捞回来。',
+      submitText: '删掉',
+      onSubmit: function () {
+        return wbApi('POST', '/api/partner/scores/delete', { id: row.id })
+          .then(function (r) {
+            if (!r || !r.ok) throw new Error((r && r.error) || '没删成');
+            load();
+            return { ok: true };
+          });
+      },
+    });
+  }
+
+  function renderRows(rows) {
+    tbody.innerHTML = '';
+    if (!rows.length) {
+      var tr = document.createElement('tr');
+      var td = document.createElement('td');
+      td.colSpan = 7;
+      td.className = 'ideas-empty';
+      td.textContent = '还没有卡 —— 相处一个人开一张，头部「开一张卡」';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    rows.forEach(function (row) {
+      var tr = document.createElement('tr');
+      tr.appendChild(wbEl('td', 'sc-name-td', row.name));
+      var hardTd = wbEl('td', 'sc-hard-td');
+      var label = row.hardPass + '/' + Object.keys(HARD).length + (row.hardFail ? ' ❌' : ' ✅');
+      if (row.hardUnknown) label += '（' + row.hardUnknown + ' 待核实）';
+      hardTd.textContent = label;
+      tr.appendChild(hardTd);
+      tr.appendChild(wbEl('td', 'sc-red-td', row.red.length ? '⛔ 有（' + row.red.length + '）' : '无'));
+      tr.appendChild(wbEl('td', 'sc-bonus-td', row.bonusScored ? row.bonusTotal + '/50' : '—'));
+      tr.appendChild(wbEl('td', 'sc-rating-td ' + ratingCls(row.rating), row.rating));
+      tr.appendChild(wbEl('td', 'sc-verdict-td', row.verdict || '—'));
+      var tdActs = document.createElement('td');
+      tdActs.className = 'ideas-acts';
+      var det = wbEl('button', 'panel-btn', '打分');
+      det.title = '硬性 / 红线 / 加分逐项打';
+      det.addEventListener('click', function () { detail(row); });
+      var del = wbEl('button', 'panel-btn', '删除');
+      del.addEventListener('click', function () { delCard(row); });
+      tdActs.appendChild(det); tdActs.appendChild(del);
+      tr.appendChild(tdActs);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function ratingCls(rating) {
+    if (rating === '重点相处') return 'rt-good';
+    if (rating === '淘汰') return 'rt-bad';
+    if (rating === '待核实') return 'rt-wait';
+    return 'rt-mid';
+  }
+
+  function load() {
+    return wbApi('GET', '/api/partner/scores').then(function (r) {
+      if (!r || !r.ok) { acts.diag.textContent = '读不了评分卡'; return; }
+      HARD = r.hard || {};
+      BONUS = r.bonus || {};
+      VERDICTS = r.verdicts || [];
+      rowsCache = r.rows || [];
+      renderRows(rowsCache);
+      acts.diag.textContent = '共 ' + rowsCache.length + ' 张卡';
+    });
+  }
+  load();
+  return function () { /* noop */ };
+};
+
+/* ── 3b. weekly：周报日历（自我复盘场景）────────────────────────
+ * 左边月历（有周报的日子高亮），右边周报清单；点谁打开谁的详情弹层。
+ * 数据：GET /api/review/reports（列表）+ /api/scratch（读正文，只许 review 自己的 周报/ 目录）。
+ */
+PANELS.weekly = function (body, meta, head) {
+  var acts = wbHeadActs(head, meta.id);
+  var scene = meta.scenario || 'review';
+  var reports = [];                                  // [{file,date,title,size}]
+  var byDate = {};                                   // 'YYYY-MM-DD' → row
+  var today = new Date();
+  var mode = 'month';                                       // 'month' | 'week'
+  var anchor = new Date(today.getFullYear(), today.getMonth(), today.getDate());   // 视角锚点
+
+  var wrap = wbEl('div', 'weekly-wrap');
+
+  /* ── 左：日历（月历 / 周历切换）── */
+  var cal = wbEl('div', 'wk-cal');
+  var calHead = wbEl('div', 'wk-cal-head');
+  var prev = wbEl('button', 'chip', '‹');
+  var label = wbEl('span', 'wk-cal-label');
+  var next = wbEl('button', 'chip', '›');
+  var modeBtn = wbEl('button', 'chip', '周');
+  modeBtn.title = '切换 月历 / 周历';
+  var todayBtn = wbEl('button', 'chip', '今');
+  calHead.appendChild(prev);
+  calHead.appendChild(label);
+  calHead.appendChild(next);
+  calHead.appendChild(modeBtn);
+  calHead.appendChild(todayBtn);
+  cal.appendChild(calHead);
+  var weekHead = wbEl('div', 'wk-cal-grid');
+  ['一', '二', '三', '四', '五', '六', '日'].forEach(function (w) {
+    weekHead.appendChild(wbEl('span', 'wk-week', w));
+  });
+  cal.appendChild(weekHead);
+  var grid = wbEl('div', 'wk-cal-grid');
+  cal.appendChild(grid);
+  wrap.appendChild(cal);
+
+  /* ── 右：周报清单 ── */
+  var list = wbEl('div', 'wk-list');
+  wrap.appendChild(list);
+  body.appendChild(wrap);
+
+  prev.addEventListener('click', function () { step(-1); });
+  next.addEventListener('click', function () { step(1); });
+  modeBtn.addEventListener('click', function () { mode = mode === 'month' ? 'week' : 'month'; paint(); });
+  todayBtn.addEventListener('click', function () {
+    anchor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    paint();
+  });
+
+  function step(dir) {
+    if (mode === 'month') anchor = new Date(anchor.getFullYear(), anchor.getMonth() + dir, anchor.getDate());
+    else anchor = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate() + dir * 7);
+    paint();
+  }
+
+  load();
+
+  function load() {
+    wbApi('GET', '/api/review/reports').then(function (r) {
+      if (!r || !r.ok) { acts.diag.textContent = '周报列不出来：' + ((r && r.error) || ''); return; }
+      reports = r.rows || [];
+      byDate = {};
+      reports.forEach(function (row) { byDate[row.date] = row; });
+      acts.diag.textContent = '共 ' + reports.length + ' 篇';
+      paint();
+    });
+  }
+
+  function paint() { paintCal(); paintList(); }
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+
+  function paintCal() {
+    grid.textContent = '';
+    modeBtn.textContent = mode === 'month' ? '周' : '月';
+    prev.title = mode === 'month' ? '上个月' : '上一周';
+    next.title = mode === 'month' ? '下个月' : '下一周';
+    todayBtn.title = mode === 'month' ? '回到本月' : '回到本周';
+    var y = anchor.getFullYear();
+    var m = anchor.getMonth();
+    if (mode === 'week') {
+      var mon = new Date(y, m, anchor.getDate() - (anchor.getDay() + 6) % 7);   // 本周的周一
+      var end = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+      label.textContent = fmtShort(mon) + ' – ' + fmtShort(end);
+      for (var i = 0; i < 7; i++) {
+        appendDay(new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + i));
+      }
+    } else {
+      label.textContent = y + ' 年 ' + (m + 1) + ' 月';
+      var lead = (new Date(y, m, 1).getDay() + 6) % 7;   // 1 号前空几格（周一起头）
+      var days = new Date(y, m + 1, 0).getDate();
+      for (var b = 0; b < lead; b++) grid.appendChild(wbEl('span', 'wk-day blank'));
+      for (var d = 1; d <= days; d++) appendDay(new Date(y, m, d));
+    }
+  }
+
+  function fmtShort(d) { return d.getFullYear() + '/' + pad2(d.getMonth() + 1) + '/' + pad2(d.getDate()); }
+
+  /** 摆一天的格子：有周报 = 红点 + 可点开；today 描边。 */
+  function appendDay(date) {
+    var ds = date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
+    var row = byDate[ds];
+    var cell;
+    if (row) {
+      cell = wbEl('button', 'wk-day has');
+      cell.title = row.title || ds;
+      (function (r, c) {
+        c.addEventListener('click', function () { openReport(r); });
+      })(row, cell);
+    } else {
+      cell = wbEl('span', 'wk-day');
+    }
+    cell.appendChild(wbEl('span', 'wk-num', String(date.getDate())));
+    if (row) cell.appendChild(wbEl('span', 'wk-dot'));
+    if (mode === 'week') cell.classList.add('wkcol');
+    if (ds === todayKey()) cell.classList.add('today');
+    grid.appendChild(cell);
+  }
+
+  function todayKey() {
+    return today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0')
+      + '-' + String(today.getDate()).padStart(2, '0');
+  }
+
+  function paintList() {
+    list.textContent = '';
+    if (!reports.length) {
+      list.appendChild(wbEl('p', 'wk-empty', '还没有周报 —— 每周日 23:50 自动生成一篇，也可以在 AI·自我复盘 面板里催一次'));
+      return;
+    }
+    reports.forEach(function (row) {
+      var item = wbEl('button', 'wk-item');
+      var d = wbEl('span', 'wk-item-date', row.date);
+      var t = wbEl('span', 'wk-item-title', row.title || '（无标题）');
+      var kb = row.size ? Math.max(1, Math.round(row.size / 1024)) : 0;
+      var s = wbEl('span', 'wk-item-size', kb ? kb + 'K' : '');
+      item.appendChild(d);
+      item.appendChild(t);
+      item.appendChild(s);
+      item.addEventListener('click', function () { openReport(row); });
+      list.appendChild(item);
+    });
+  }
+
+  function openReport(row) {
+    wbAct(scene, '打开周报', row.date);
+    acts.diag.textContent = '读 ' + row.date + ' …';
+    wbApi('GET', '/api/scratch?scene=' + encodeURIComponent(scene)
+      + '&dir=' + encodeURIComponent('周报') + '&file=' + encodeURIComponent(row.file))
+      .then(function (r) {
+        acts.diag.textContent = '共 ' + reports.length + ' 篇';
+        if (!r || !r.ok) { wbToast('读不了周报：' + ((r && r.error) || ''), true); return; }
+        detail(row, String(r.text || ''));
+      });
+  }
+
+  /* 详情弹层：周报是 md ⇒ 逐行给样式（不引渲染库，标题/引用/列表够用了） */
+  function detail(row, text) {
+    var root = (typeof window !== 'undefined' && window.__WB_ROOT_EL) || document.body;
+    var overlay = document.createElement('div');
+    overlay.className = 'dialog open';
+    var card = document.createElement('div');
+    card.className = 'dialog-card wide wk-detail';
+    overlay.appendChild(card);
+    card.appendChild(wbEl('h3', '', (row.title || '周报 · ' + row.date)));
+    card.appendChild(wbEl('p', 'dialog-p', row.date + '（' + (row.size ? Math.max(1, Math.round(row.size / 1024)) + 'K）' : '') ));
+
+    var md = wbEl('div', 'wk-md');
+    text.split('\n').forEach(function (line) {
+      if (/^\s*$/.test(line)) return;                          // 空行跳过（段落间距交给 CSS）
+      if (/^###\s+/.test(line)) md.appendChild(wbEl('h5', 'wk-h3', line.replace(/^###\s+/, '')));
+      else if (/^##\s+/.test(line)) md.appendChild(wbEl('h4', 'wk-h2', line.replace(/^##\s+/, '')));
+      else if (/^#\s+/.test(line)) md.appendChild(wbEl('h4', 'wk-h2', line.replace(/^#\s+/, '')));
+      else if (/^>\s?/.test(line)) md.appendChild(wbEl('p', 'wk-quote', line.replace(/^>\s?/, '')));
+      else if (/^\s*[-*]\s+/.test(line)) md.appendChild(wbEl('p', 'wk-li', line.trim()));
+      else if (/^\s*\d+[.、]\s+/.test(line)) md.appendChild(wbEl('p', 'wk-li', line.trim()));
+      else md.appendChild(wbEl('p', 'wk-p', line.trim()));
+    });
+    card.appendChild(md);
+
+    var actions = document.createElement('div');
+    actions.className = 'dialog-actions';
+    var close = wbEl('button', 'chip solid', '关闭');
+    actions.appendChild(close);
+    card.appendChild(actions);
+    root.appendChild(overlay);
+    function shut() {
+      if (!overlay.isConnected) return;
+      overlay.remove();
+      document.removeEventListener('keydown', onKey);
+    }
+    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); shut(); } }
+    overlay.addEventListener('click', function (e) { if (e.target === overlay) shut(); });
+    close.addEventListener('click', shut);
+    document.addEventListener('keydown', onKey);
+  }
 };
 
 /* ── 4. links：网址清单 ─────────────────────────────────────────── */

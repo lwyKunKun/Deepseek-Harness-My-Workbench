@@ -142,8 +142,12 @@ export function writesFromSessions(opts = {}) {
     const calls = writeCalls(toolCalls(readEvents(dir)));
     const lastContent = new Map();
     for (const c of calls) {
-      if (!c.filePath || !c.filePath.startsWith(PATHS.root)) continue;
-      const rel = path.relative(PATHS.root, c.filePath).split(path.sep).join('/');
+      if (!c.filePath) continue;
+      // 会话里的 filePath 两种都有：绝对路径（/Users/…/workbench/…）和相对路径（backend/memory/…）。
+      // 相对路径以前被 startsWith(根) 误杀 —— 按工作台根拼成绝对路径再判。
+      const abs = c.filePath.startsWith('/') ? c.filePath : path.join(PATHS.root, c.filePath);
+      if (!abs.startsWith(PATHS.root)) continue;
+      const rel = path.relative(PATHS.root, abs).split(path.sep).join('/');
       const prev = lastContent.get(rel);
       const next = applyCall(prev == null ? null : prev, c);
       out.push({

@@ -92,49 +92,36 @@ window.__ModuleLoader__.load({
     /**
      * 会话标题旁的「终端」按钮。
      *
-     * 点一下 ⇒ 在**对话区上方**开一块浮动终端面板（destination: 'float'），
-     * 而不是把终端塞进右侧栏。终端跑的是真 PTY（DSH 的 xterm + node-pty），
-     * 在里面敲 claude 就是本机那套真 Claude Code 交互界面。
+     * 点一下 ⇒ 拉起**真正的 iTerm2**（主人自己的那套终端），并 cd 到本会话的项目目录。
+     * 之前的浮动 xterm 终端主人嫌难用 —— 网页里装不下原生 App，所以改成：
+     *   客户端只把 sessionId POST 给工作台后端，后端反查 workspace 表拿 cwd
+     *   （会话快照里没有 cwd 字段 —— 实测 dsh-client-ui-session 里压根没这个词，
+     *   别再从 useSession 里找），再用 osascript 开 iTerm2。
      *
-     * ⚠ 两个坑：
-     *   ① 组件第一个参数是 props，ctx 得从 props.ctx 拿；
-     *   ② 取服务用 ctx.get('sidebarRight') 而不是 ctx.sidebarRight ——
-     *      属性代理是在 fiber 创建时装的，工作台这个 fiber 早于右栏插件
-     *      provide 服务，ctx.sidebarRight 会是 undefined；ctx.get 是实时的。
+     * sessionId 从哪来：conversation.session.header.actions 是 session 作用域槽位，
+     * 标准 props 里有 sessionId（slots 文档明确列出）。
      */
     function FloatTerminalButton(props) {
-      var ctx = props.ctx;
+      var sessionId = String(props.sessionId || '');
       var onClick = React.useCallback(function () {
-        try {
-          var sidebar = (ctx.get && ctx.get('sidebarRight')) || ctx.sidebarRight;
-          if (!sidebar) throw new Error('拿不到右栏服务');
-          // ⚠ openTab 不认 destination（只有 openResource 认）——
-          //   所以走「先开进右栏、再把它拖成浮动面板」这两步。
-          var wasExpanded = sidebar.isExpanded();
-          sidebar.openTab('terminal');
-          var tab = sidebar.active();
-          if (tab === undefined || tab.kind !== 'terminal') {
-            throw new Error('终端标签页没开出来');
-          }
-          // 浮在对话区右边（坐标是视口像素）。面板可以自己拖大拖小。
-          var w = Math.max(520, Math.min(880, Math.round(window.innerWidth * 0.55)));
-          var h = Math.max(300, Math.min(600, Math.round(window.innerHeight * 0.55)));
-          sidebar.float(tab.id, {
-            x: Math.max(16, window.innerWidth - w - 56),
-            y: 96,
-            width: w,
-            height: h,
+        fetch(MOUNT_PATH + '/api/terminal/iterm', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: sessionId }),
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (!j || !j.ok) throw new Error((j && j.error) || '接口没回 ok');
+          })
+          .catch(function (err) {
+            console.warn('[工作台] 开 iTerm2 失败：', err);
+            window.alert('iTerm2 没拉起来：' + (err && err.message ? err.message : err));
           });
-          // 之前右栏是收着的，就把它收回去，别在对话旁边留一条空栏。
-          if (!wasExpanded && sidebar.isExpanded()) sidebar.toggleExpanded();
-        } catch (err) {
-          console.warn('[工作台] 开浮动终端失败：', err);
-        }
-      }, [ctx]);
+      }, [sessionId]);
       return h('button', {
         type: 'button',
-        title: '终端（浮在对话上）',
-        'aria-label': '终端',
+        title: '在 iTerm2 里打开本会话目录（真终端）',
+        'aria-label': '在 iTerm2 里打开',
         onClick: onClick,
         style: {
           display: 'inline-flex',
@@ -151,7 +138,7 @@ window.__ModuleLoader__.load({
           fontSize: '12px',
           cursor: 'pointer',
         },
-      }, h(TerminalGlyph), '终端');
+      }, h(TerminalGlyph), 'iTerm2');
     }
 
     /** 主区里的工作台。 */
@@ -214,11 +201,14 @@ window.__ModuleLoader__.load({
           key: 'workbench',
         }, WorkbenchPanel));
 
-        // 会话标题旁挂一个「终端」按钮：点一下在对话上开浮动终端。
+        // 会话标题旁挂一个「终端」按钮：点一下拉起真 iTerm2 并 cd 到本会话的项目目录。
+        // session 作用域槽位的标准 props（sessionId 等）由槽位系统注入，这里透传进组件。
         ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
           name: 'conversation.session.header.actions',
           id: 'workbench-float-terminal',
-        }, function () { return h(FloatTerminalButton, { ctx: ctx }); }));
+        }, function (p) {
+          return h(FloatTerminalButton, { ctx: ctx, sessionId: p && p.sessionId });
+        }));
       },
     };
   },

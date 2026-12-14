@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { PATHS, SERVER, ENGINE, PANEL_PORT, ensureDirs, readJson, writeJson } from './lib/config.mjs';
+import { PATHS, SERVER, ENGINE, PANEL_PORT, ensureDirs, readJson, writeJson, MEMORY_SOFT_LIMIT } from './lib/config.mjs';
 import { allCategories, saveCategories } from './lib/categories.mjs';
 import { proxyHttp, proxyUpgrade, probe, exchangeToken, rpc } from './lib/engine.mjs';
 import * as dispatch from './lib/dispatch.mjs';
@@ -28,7 +28,7 @@ import * as gpu from './lib/gpu.mjs';
 import * as triage from './lib/triage.mjs';
 import * as dashboard from './lib/dashboard.mjs';
 import * as panelPorts from './lib/panelports.mjs';
-import { findWorkspace } from './lib/dsh-cli.mjs';
+import { findWorkspace, getCookie, rpc as dshRpc, flattenSessions } from './lib/dsh-cli.mjs';
 
 /* ── actlog：操作留痕的底座 ────────────────────────────────────────
  *
@@ -52,6 +52,8 @@ const scenesMod = await import('./lib/scenes.mjs' + STAMP);
 const { loadScenes, getScene, resolveScene } = scenesMod;
 // 想法库（零散想法那张分页表）同理
 const ideas = await import('./lib/ideas.mjs' + STAMP);
+// 评分卡（找对象标准场景）同理
+const scores = await import('./lib/scores.mjs' + STAMP);
 // 体检 / 修改权 / 写痕：路径归一与场景级体检也要跟戳，不然改完仍报旧的 web/、调研 锁
 const authority = await import('./lib/authority.mjs' + STAMP);
 const writelog = await import('./lib/writelog.mjs' + STAMP);
@@ -997,6 +999,169 @@ async function handleSceneAiRefresh(req, res, b) {
   sendJson(res, result.ok ? 200 : (result.gate ? 409 : 400), result);
 }
 
+/* ── 每周复盘：收全场景一周留痕/写痕/派单 → 派给「自我复盘」常驻 AI 写周报 ──
+ * 定时入口在工作台外面：~/Library/LaunchAgents/com.leiwanyue.workbench.weekly-review.plist
+ * 每周日 23:50 调 POST /api/review/weekly（launchd 错过会开机补跑）。
+ * 与 ai-refresh 同款套路：素材落 review 场景自己的记忆目录（地盘内），派单正文只给指针。
+ */
+async function weeklyReviewCore(cookie, source) {
+  const sceneId = 'review';
+  const sc = getScene(sceneId);
+  if (!sc) return { ok: false, error: '没有「自我复盘」场景，周报没法派' };
+
+  const sess = await ensureSceneSession(sceneId, sc, cookie);
+  if (!sess.ok) return { ok: false, error: sess.error };
+
+  // 窗口：本周周一 00:00（本地）→ 现在
+  const now0 = new Date();
+  const monday = new Date(now0.getFullYear(), now0.getMonth(), now0.getDate() - ((now0.getDay() + 6) % 7));
+  const from = monday.getTime();
+  const pad = (n) => String(n).padStart(2, '0');
+  const fmt = (d) => d.getFullYear() + '/' + pad(d.getMonth() + 1) + '/' + pad(d.getDate());
+  const weekLabel = fmt(monday) + ' – ' + fmt(now0);
+  const stamp = pad(now0.getMonth() + 1) + '-' + pad(now0.getDate()) + ' ' + pad(now0.getHours()) + ':' + pad(now0.getMinutes());
+
+  // ① 留痕：全场景本周，按场景汇总 + 明细
+  const acts = actlog.readAll().filter((e) => (e.at || 0) >= from);
+  const byScene = new Map();
+  for (const e of acts) {
+    if (!byScene.has(e.scene)) byScene.set(e.scene, []);
+    byScene.get(e.scene).push(e);
+  }
+  const sceneSum = [...byScene.entries()].map(([sid, list]) => {
+    const byAction = {};
+    for (const e of list) byAction[e.action] = (byAction[e.action] || 0) + 1;
+    const top = Object.entries(byAction).sort((a, b) => b[1] - a[1]).slice(0, 4)
+      .map(([a, n]) => a + '×' + n).join(' / ');
+    const sc2 = getScene(sid) || {};
+    return '- ' + (sc2.name || sid) + '（' + sid + '）：' + list.length + ' 条 —— ' + (top || '无');
+  });
+  const actLines = acts
+    .map((e) => '- ' + actlog.lineOf(e).replace(/^-\s*/, ''))
+    .filter((l, i, arr) => i === 0 || arr[i - 1] !== l)
+    .slice(-160);   // 明细封顶 160 条：特别忙的周也不至于把素材文件撑爆
+
+  // ② 写痕 —— 两个数据源都得采，只看任何一个都会漏：
+  //    · 会话日志：场景 AI 用 write/edit 工具写的（本周的文件改动多半在这）
+  //    · writes.jsonl：人在界面上经受闸写接口写的
+  const writes = [
+    ...writelog.writesFromSessions({ sessions: sceneSessions() }),
+    ...writelog.writesFromApi(),
+  ]
+    .filter((w) => (w.time || 0) >= from)
+    .sort((a, b) => (a.time || 0) - (b.time || 0))
+    .slice(-40);
+
+  // ③ 派单台账（AI 这边干了哪些活也从这看）
+  const disp = dispatch.lines().filter((r) => {
+    const t = Date.parse(String(r.at || '').replace(' ', 'T'));
+    return Number.isFinite(t) && t >= from;
+  }).slice(-20);
+
+  // ④ 以前的周报（写之前先对照：上周的「下周方向」这周做到了吗）
+  const reportDir = path.join(PATHS.memory, sceneId, '周报');
+  let oldReports = [];
+  try { oldReports = fs.readdirSync(reportDir).filter((f) => f.endsWith('.md')).sort().slice(-4); } catch (e) { /* 第一次还没有目录 */ }
+
+  const material = [
+    '# 每周复盘 · 素材（工作台 ' + stamp + ' · ' + source + ' 触发）',
+    '',
+    '（写作规矩：日期一律写 年/月/日，如 2026/12/13 —— 别写「12月13日」「昨天」这类）',
+    '',
+    '## 本周窗口',
+    weekLabel + '（周一 00:00 至现在）。来源：全场景操作留痕 / 写痕 / 派单台账。',
+    '',
+    '## 按场景汇总（本周共 ' + acts.length + ' 条留痕）',
+    ...(sceneSum.length ? sceneSum : ['（本周没有操作）']),
+    '',
+    '## 操作明细（最新 ' + actLines.length + ' 条，相邻重复已去）',
+    ...(actLines.length ? actLines : ['（本周没有操作）']),
+    '',
+    '## 本周文件变动（写痕 · 最新 ' + writes.length + ' 条，会话写 + 接口写都算）',
+    ...(writes.length
+      ? writes.map((w) => '- ' + (w.sceneName || w.scene || '') + ' ' + (w.tool || '写') + ' ' + w.path)
+      : ['（无）']),
+    '',
+    '## 本周派单与回执（' + disp.length + ' 条）',
+    ...(disp.length ? disp.map((r) => '- 【' + r.kind + '】' + r.topic + ' → ' + r.to + (r.ack ? ' · 已回执' : ' · 未回执')) : ['（无）']),
+    '',
+    '## 以前的周报（backend/memory/review/周报/）',
+    ...(oldReports.length ? oldReports.map((f) => '- ' + f) : ['（这是第一篇）']),
+    '写之前先看最新一篇：它定的「下周方向」这周做到了没有，要在「进展与卡点」里说清楚。',
+    '',
+    '## 怎么交卷',
+    '- 把周报写到 backend/memory/review/周报/' + fmt(now0).replace(/\//g, '-') + '.md',
+    '- 结构四节：一、本周做了什么（按场景/主题归纳，说事实带次数）；二、进展与卡点（含上周方向完成情况）；三、给你的建议（基于本周实际做的事提，别空话）；四、下周方向（只写最重要的一件）',
+    '- 顺手更新 backend/memory/review/项目信息.md 的 §〇（本周做了什么/下周重点/下一步/卡点，三五条事实）',
+    '- 回执按固定三段（结论/证据/落盘）',
+    '',
+  ].join('\n');
+
+  const relMaterial = 'backend/memory/review/_周报素材.md';
+  const v = authority.check(relMaterial, sceneId);
+  if (!v.allowed) return { ok: false, error: '素材文件写不进去（地盘判定没过）：' + v.why };
+  fs.mkdirSync(path.join(PATHS.memory, sceneId), { recursive: true });
+  fs.writeFileSync(path.join(PATHS.memory, sceneId, '_周报素材.md'), material, 'utf8');
+
+  // 派单（负载闸与 /api/dispatch 同口径；正文只给指针，细节都在素材里）
+  const gate = await loadGate.gate();
+  if (gate.verdict !== 'ok') return { ok: false, error: '负载闸：' + gate.text + ' —— 现在派不了', gate };
+  const result = await dispatch.dispatch({
+    from: '工作台',
+    to: sceneId,
+    topic: '写本周复盘周报 ' + stamp,
+    symptom: '本周(' + weekLabel + ')全场景 ' + acts.length + ' 条留痕 + ' + writes.length + ' 条写痕，已汇总到 ' + relMaterial,
+    how: '请你读素材，按「怎么交卷」写周报，并更新 项目信息.md §〇',
+    verify: '回执附周报全文 + 文件路径',
+    reply: '写完回执文件，我在等你的回执',
+  }, { deliver: (rec) => deliverDispatch(rec, cookie) });
+
+  actlog.append({
+    scene: sceneId, actor: 'system',
+    action: '周报定时触发',
+    target: '周报',
+    detail: { 来源: source, 派单: result.ok ? (result.hash || '') : '失败' },
+  });
+
+  if (!result.ok) {
+    return { ok: false, error: (result.errors || []).join('；') || '派单没成', warnings: result.warnings };
+  }
+  return {
+    ok: true, hash: result.hash, delivered: (result.rec && result.rec.delivered) || '',
+    material: relMaterial, week: weekLabel, reports: oldReports,
+  };
+}
+
+async function handleWeeklyReview(req, res, b) {
+  const cookie = cookieOf(req);
+  if (!cookie) { sendJson(res, 401, { ok: false, error: '引擎未认证' }); return; }
+  const result = await weeklyReviewCore(cookie, String((b && b.source) || 'launchd'));
+  sendJson(res, result.ok ? 200 : (result.gate ? 409 : 400), result);
+}
+
+/* 周报列表（「周报日历」面板用）：列 review 场景 周报/ 目录下的 md，按日期倒序。
+ * 标题取文件第一个 `# ` 行；读不了标题就空着，面板自己兜底显示日期。 */
+function weeklyReportRows() {
+  const dir = path.join(PATHS.memory, 'review', '周报');
+  let names;
+  try { names = fs.readdirSync(dir); } catch (e) { return []; }   // 目录还没有 ⇒ 还没有周报
+  const rows = [];
+  for (const name of names) {
+    if (!name.endsWith('.md')) continue;
+    const abs = path.join(dir, name);
+    let st;
+    try { st = fs.statSync(abs); } catch (e) { continue; }
+    let title = '';
+    try {
+      const m = fs.readFileSync(abs, 'utf8').match(/^#\s+(.+)$/m);
+      if (m) title = m[1].trim();
+    } catch (e) { /* 标题读不了就空着 */ }
+    rows.push({ file: name, date: name.replace(/\.md$/, ''), title, size: st.size, mtime: st.mtimeMs });
+  }
+  rows.sort((a, b) => b.date.localeCompare(a.date));
+  return rows;
+}
+
 /* ── AI 自动整理目录：把目录清单 + 场景职责落成素材，派给场景 AI 归类归档 ──
  * 安全边界：只许在场景自己的基准目录（项目目录 / 项目记忆）内移动，
  * 一个文件都不许删；实际落盘仍走受闸写接口 + 地盘判定。
@@ -1852,6 +2017,106 @@ export async function handleRequest(req, res) {
       return;
     }
 
+    // ── 花名册状态：台账 + 留痕 + §〇 + 会话绑定，折成每个角色一行 ──
+    //    注册页的「已登记」名单拿它把静态通讯录画成驾驶舱：
+    //    在岗 / 上次活跃 / 未回执 / 等我回 / §〇 现状 —— 全是读现有数据，零 token 成本。
+    //    引擎没认证 ⇒ 在岗一栏不判定（onDuty=null），其余照给，不让它拖垮整张名单。
+    if (p === '/api/roster') {
+      const scenes = loadScenes();
+      const ls = dispatch.lines();
+      const todos = dispatch.readTodos();
+
+      let authed = false;
+      const liveIds = new Set();
+      const sessionAt = new Map();
+      try {
+        const ck = await getCookie();
+        if (ck) {
+          const listRes = await dshRpc('session/list', { _request: {} }, ck);
+          if (listRes && listRes.ok) {
+            authed = true;
+            for (const s of flattenSessions(listRes.value)) {
+              liveIds.add(s.sessionId);
+              const u = Number(s.updatedAt) || Date.parse(s.updatedAt) || 0;
+              if (u) sessionAt.set(s.sessionId, u);
+            }
+          }
+        }
+      } catch (e) { /* 引擎不在 / 没认证 ⇒ 在岗不判定 */ }
+
+      const roles = scenes.map((sc) => {
+        const harness = (sc.panels || []).filter((x) => x.type === 'harness');
+        let onDuty = null;
+        let lastSessionAt = 0;
+        if (harness.length && authed) {
+          const bound = harness.filter((x) => x.sessionId && liveIds.has(x.sessionId));
+          onDuty = bound.length > 0;
+          for (const x of bound) {
+            const u = sessionAt.get(x.sessionId) || 0;
+            if (u > lastSessionAt) lastSessionAt = u;
+          }
+        }
+
+        // 台账的 from/to 记的是名字或 id（派单界面传名字），两个都认
+        const isMine = (id) => id === sc.id || id === sc.name;
+        const mineUnacked = ls.filter((l) => isMine(l.from) && l.state === '未回执');
+        const waitingMe = ls.filter((l) => isMine(l.to) && l.state === '已投递');
+
+        // 最近一次活动：留痕（人/AI 的操作）优先，会话更新时间兜底
+        let lastAt = lastSessionAt;
+        let lastAct = '';
+        const acts = actlog.read(sc.id, { limit: 1 });
+        if (acts.length) {
+          const e = acts[acts.length - 1];
+          lastAct = e.action + (e.target ? '：' + e.target : '');
+          if (e.at > lastAt) lastAt = e.at;
+        }
+
+        // §〇 第一行有内容的（自动区永远排在最上 ⇒ 拿到的就是算出来的现状）
+        let sec0Line = '';
+        let sec0Over = false;
+        {
+          sec0Over = mem.health(sc.id).sec0 > MEMORY_SOFT_LIMIT;
+          const s0 = mem.splitSections(mem.readMain(sc.id))['§〇'];
+          if (s0) {
+            for (const ln of s0.body.split('\n')) {
+              const t = ln.trim();
+              if (!t || t.startsWith('<!--')) continue;
+              sec0Line = t.replace(/^[-•*]\s*/, '').slice(0, 80);
+              break;
+            }
+          }
+        }
+
+        const myTodos = todos.filter((t) => !t.done && (t.owner === sc.id || t.owner === sc.name));
+
+        return {
+          id: sc.id, name: sc.name, icon: sc.icon, category: sc.category,
+          hasPanel: harness.length > 0, onDuty,
+          lastAt, lastAct,
+          unacked: mineUnacked.length,
+          unackedTopics: mineUnacked.slice(0, 3).map((l) => l.topic + ' → ' + l.to),
+          waitingMe: waitingMe.length,
+          todo: myTodos.length,
+          sec0Line, sec0Over,
+        };
+      });
+
+      const withPanel = roles.filter((r) => r.hasPanel);
+      sendJson(res, 200, {
+        ok: true, at: Date.now(), authed,
+        summary: {
+          total: roles.length,
+          panels: withPanel.length,
+          onDuty: authed ? withPanel.filter((r) => r.onDuty).length : -1,
+          unacked: roles.reduce((n, r) => n + r.unacked, 0),
+          waitingMe: roles.reduce((n, r) => n + r.waitingMe, 0),
+        },
+        roles,
+      });
+      return;
+    }
+
     if (p === '/api/scene') {
       const id = url.searchParams.get('id') || '';
       const scene = getScene(id);
@@ -2261,6 +2526,17 @@ export async function handleRequest(req, res) {
       await handleSceneAiTidy(req, res, body);
       return;
     }
+    // ── 每周复盘：收一周留痕 → 派给「自我复盘」AI 写周报（launchd 周日 19:00）──
+    if (p === '/api/review/weekly' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      await handleWeeklyReview(req, res, body);
+      return;
+    }
+    // ── 周报列表（「周报日历」面板）：只读，不需要引擎 cookie ──────────
+    if (p === '/api/review/reports' && req.method === 'GET') {
+      sendJson(res, 200, { ok: true, rows: weeklyReportRows() });
+      return;
+    }
     // ── AI 自动总结的开关（「自动」按钮读写它） ──────────────────
     if (p === '/api/ai-auto' && req.method === 'GET') {
       sendJson(res, 200, { ok: true, enabled: aiAutoState() });
@@ -2436,6 +2712,22 @@ export async function handleRequest(req, res) {
       sendJson(res, r.ok ? 200 : 400, r);
       return;
     }
+    // 接着聊的对话轮次：场景 AI 每答完一轮记一条（只追加，不改旧轮次）
+    if (p === '/api/ideas/round' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const scene = String(body.scene || 'ideas');
+      if (!getScene(scene)) { sendJson(res, 404, { ok: false, error: '没有这个场景：' + scene }); return; }
+      const r = ideas.appendRound(scene, body.id, { user: body.user, ai: body.ai });
+      if (r.ok) {
+        actlog.append({
+          scene, actor: body.actor === 'user' ? 'user' : 'ai',
+          action: '记对话', target: '#' + r.row.id + ' 第' + r.n + '轮',
+          detail: String(body.user || body.ai || '').slice(0, 80),
+        });
+      }
+      sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
     if (p === '/api/ideas/ask' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)) || '{}');
       await handleIdeaAsk(req, res, body);
@@ -2450,6 +2742,120 @@ export async function handleRequest(req, res) {
         actlog.append({ scene, actor: 'user', action: '删想法', target: '#' + r.removed.id, detail: '进回收站 ' + r.trash });
       }
       sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
+
+    // ── 评分卡（找对象标准场景：每相处一个人开一张卡逐条打分）────────
+    if (p === '/api/partner/scores' && req.method === 'GET') {
+      sendJson(res, 200, {
+        ok: true,
+        rows: scores.list(),
+        hard: scores.HARD_ITEMS,
+        bonus: scores.BONUS_ITEMS,
+        verdicts: scores.VERDICTS,
+      });
+      return;
+    }
+    if (p === '/api/partner/scores/add' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      if (!getScene('partner')) { sendJson(res, 404, { ok: false, error: '没有这个场景：partner' }); return; }
+      const r = scores.add(body.name);
+      if (r.ok) actlog.append({ scene: 'partner', actor: 'user', action: '开评分卡', target: '#' + r.row.id + ' ' + r.row.name });
+      sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
+    if (p === '/api/partner/scores/update' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      if (!getScene('partner')) { sendJson(res, 404, { ok: false, error: '没有这个场景：partner' }); return; }
+      const r = scores.update(body.id, body);
+      if (r.ok) actlog.append({ scene: 'partner', actor: 'user', action: '改评分卡', target: '#' + r.row.id + ' ' + r.row.name, detail: body.verdict ? '结论 ' + body.verdict : '改称呼' });
+      sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
+    if (p === '/api/partner/scores/score' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      if (!getScene('partner')) { sendJson(res, 404, { ok: false, error: '没有这个场景：partner' }); return; }
+      const r = scores.score(body.id, body.kind, body.key, body.value, body.note);
+      if (r.ok) actlog.append({
+        scene: 'partner', actor: body.actor === 'ai' ? 'ai' : 'user', action: '打分',
+        target: '#' + r.row.id + ' ' + r.row.name, detail: body.kind + '·' + body.key + '=' + body.value,
+      });
+      sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
+    if (p === '/api/partner/scores/delete' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      if (!getScene('partner')) { sendJson(res, 404, { ok: false, error: '没有这个场景：partner' }); return; }
+      const r = scores.remove(body.id);
+      if (r.ok) actlog.append({ scene: 'partner', actor: 'user', action: '删评分卡', target: '#' + r.removed.id + ' ' + r.removed.name, detail: '进回收站 ' + r.trash });
+      sendJson(res, r.ok ? 200 : 400, r);
+      return;
+    }
+
+    // ── 在 iTerm2 里打开会话目录（「终端」按钮的真身）──────────────
+    // 网页里的 xterm 终端再怎么调也不是 iTerm2 —— 主人要的是自己那套真终端。
+    // 浏览器进程起不了本地 GUI 应用 ⇒ 客户端只把 sessionId 递过来，这里替它拉起 iTerm2。
+    //
+    // cwd 从哪来：session 作用域的客户端快照里没有 cwd 字段（实测 dsh-client-ui-session
+    // 里压根没这个词）⇒ 客户端只发 sessionId；这里反查 ~/.dsh/storages/workspace.json
+    // 的 workspaces 表（引擎建会话时 cwd = workspace.path，源码为证：
+    // const cwd = workspace?.path ?? request.cwd ?? defaultCwd）。
+    if (p === '/api/terminal/iterm' && req.method === 'POST') {
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const sessionId = String(body.sessionId || '').trim();
+
+      /** sessionId → 它所在 workspace 的 path；不在任何 workspace（或读不到表）给 null。 */
+      const cwdOfSession = (sid) => {
+        if (!sid) return null;
+        const file = path.join(
+          process.env.DSH_HOME || path.join(process.env.HOME || '', '.dsh'),
+          'storages', 'workspace.json');
+        try {
+          const tbl = (JSON.parse(fs.readFileSync(file, 'utf8')) || {}).tables || {};
+          for (const v of Object.values(tbl.workspaces || {})) {
+            if (Array.isArray(v.sessionIds) && v.sessionIds.indexOf(sid) >= 0) {
+              return String(v.path || '').trim() || null;
+            }
+          }
+        } catch (e) { /* 读不到表 ⇒ 当作查不到 */ }
+        return null;
+      };
+
+      // 优先级：显式 cwd（兜底/调试用）> sessionId 反查 > 空（只开窗口落在家目录）
+      let cwd = String(body.cwd || '').trim() || cwdOfSession(sessionId) || '';
+      if (cwd) {
+        let st = null;
+        try { st = fs.statSync(cwd); } catch (e) { /* 目录不存在 */ }
+        if (!st || !st.isDirectory()) {
+          sendJson(res, 400, { ok: false, error: '这个目录不存在：' + cwd });
+          return;
+        }
+      }
+      // 两层转义：shell 单引号包路径（' → '\''），AppleScript 字符串再转 \ 和 "
+      const shellCmd = cwd ? "cd '" + cwd.replace(/'/g, "'\\''") + "'" : '';
+      const asText = shellCmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const script = cwd
+        ? 'tell application id "com.googlecode.iterm2"\n'
+          + '  activate\n'
+          + '  set w to create window with default profile\n'
+          + '  tell current session of w\n'
+          + '    write text "' + asText + '"\n'
+          + '  end tell\n'
+          + 'end tell'
+        : 'tell application id "com.googlecode.iterm2"\n'
+          + '  activate\n'
+          + '  create window with default profile\n'
+          + 'end tell';
+      try {
+        const { promisify } = await import('node:util');
+        const cp = await import('node:child_process');
+        const run = promisify(cp.execFile);
+        const { stdout } = await run('osascript', ['-e', script], { timeout: 15000 });
+        sendJson(res, 200, { ok: true, cwd, stdout: String(stdout || '').trim() });
+      } catch (e) {
+        const msg = String((e && e.stderr) || (e && e.message) || e);
+        sendJson(res, 500, { ok: false, error: 'iTerm2 没拉起来：' + msg.slice(0, 300) });
+      }
       return;
     }
 

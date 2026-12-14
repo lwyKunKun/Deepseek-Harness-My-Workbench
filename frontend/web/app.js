@@ -81,6 +81,16 @@ function api(method, url, body) {
   }).then(function (r) { return r.json(); });
 }
 
+/** epoch ms ⇒ 「刚刚 / N 分钟前 / N 小时前 / N 天前」（目录页状态行用）。 */
+function relTime(ms) {
+  var diff = Date.now() - Number(ms);
+  if (!isFinite(diff) || diff < 0) return '';
+  if (diff < 60e3) return '刚刚';
+  if (diff < 3600e3) return Math.floor(diff / 60e3) + ' 分钟前';
+  if (diff < 86400e3) return Math.floor(diff / 3600e3) + ' 小时前';
+  return Math.floor(diff / 86400e3) + ' 天前';
+}
+
 /* ── 页签 ──────────────────────────────────────────────────────── */
 function cleanupPanels() {
   STATE.cleanups.forEach(function (c) { try { c(); } catch (e) { /* ignore */ } });
@@ -1707,60 +1717,253 @@ function renderRegistry() {
 
   function renderList() {
     listBox.innerHTML = '';
-    listBox.appendChild(el('div', 'reg-h', '已登记（' + STATE.scenes.length + '）'));
+    var head = el('div', 'reg-h', '已登记（' + STATE.scenes.length + '）');
+    listBox.appendChild(head);
+    var rowsById = {};
     // 按分类分组 —— 跟场景页左树同一套分组与顺序（groupByCategory）
     groupByCategory().forEach(function (g) {
       if (!g.scenes.length) return;      // 空分类不进名单（场景树里才看得见它）
       var box = el('div', 'reg-group');
-      var head = el('div', 'reg-group-head');
-      head.appendChild(el('span', 'reg-group-name', g.name));
-      head.appendChild(el('span', 'side-count', String(g.scenes.length)));
-      box.appendChild(head);
+      var gh = el('div', 'reg-group-head');
+      gh.appendChild(el('span', 'reg-group-name', g.name));
+      gh.appendChild(el('span', 'side-count', String(g.scenes.length)));
+      box.appendChild(gh);
       g.scenes.forEach(function (s) {
         var row = el('div', 'reg-row');
-        row.appendChild(el('span', 'reg-icon', s.icon || '●'));
-        row.appendChild(el('span', 'reg-name', s.name));
-        row.appendChild(el('span', 'reg-duty', s.duty || ''));
+        var main = el('div', 'reg-main');
+        main.appendChild(el('span', 'reg-icon', s.icon || '●'));
+        main.appendChild(el('span', 'reg-name', s.name));
+        main.appendChild(el('span', 'reg-duty', s.duty || ''));
         var open = el('button', 'panel-btn', '打开');
         open.addEventListener('click', function () { STATE.mode = 'scenes'; openScene(s.id); });
-        row.appendChild(open);
+        main.appendChild(open);
+        row.appendChild(main);
+        var status = el('div', 'reg-status');
+        row.appendChild(status);
+        rowsById[s.id] = status;
         box.appendChild(row);
       });
       listBox.appendChild(box);
+    });
+    // 状态行：台账 / 留痕 / §〇 / 会话绑定折成一行 ——
+    // 目录页从「通讯录」变「驾驶舱」。数据由 /api/roster 现算，零 token 成本；
+    // 接口失败 ⇒ 名单照常是静态的（不阻塞原有功能）。
+    api('GET', '/api/roster').then(function (r) {
+      if (!r || !r.ok) return;
+      var sm = r.summary || {};
+      var bits = [];
+      if (sm.onDuty >= 0) bits.push('在岗 ' + sm.onDuty + '/' + sm.panels);
+      if (sm.unacked) bits.push('未回执 ' + sm.unacked);
+      if (sm.waitingMe) bits.push('等我回 ' + sm.waitingMe);
+      if (bits.length) head.textContent = '已登记（' + STATE.scenes.length + '）· ' + bits.join(' · ');
+      (r.roles || []).forEach(function (st) {
+        var box = rowsById[st.id];
+        if (!box) return;
+        // 在岗状态：● 在岗 / ○ 离线 / 在岗？（引擎没认证）/ 无 AI 面板
+        box.appendChild(el('span', 'reg-chip ' + (st.onDuty ? 'ok' : (st.onDuty === false ? 'err' : '')),
+          !st.hasPanel ? '无 AI 面板' : st.onDuty === true ? '● 在岗' : st.onDuty === false ? '○ 离线' : '在岗？'));
+        if (st.lastAt) {
+          box.appendChild(el('span', 'reg-chip',
+            '上次活跃 ' + relTime(st.lastAt) + (st.lastAct ? '（' + st.lastAct + '）' : '')));
+        }
+        if (st.unacked) {
+          box.appendChild(el('span', 'reg-chip err',
+            '⏳ 未回执 ' + st.unacked + (st.unackedTopics.length ? '：' + st.unackedTopics[0] : '')));
+        }
+        if (st.waitingMe) box.appendChild(el('span', 'reg-chip wait', '等我回 ' + st.waitingMe));
+        if (st.todo) box.appendChild(el('span', 'reg-chip', '待办 ' + st.todo));
+        if (st.sec0Over) box.appendChild(el('span', 'reg-chip err', '§〇 超 4KB'));
+        if (st.sec0Line) box.appendChild(el('span', 'reg-sec0', '§〇：' + st.sec0Line));
+      });
     });
   }
   renderList();
 }
 
 /* ── ④ 工作台页 ────────────────────────────────────────────────── */
+// 驾驶舱式总览：机主在上（全局状态 + 现在该做什么），角色状态卡在中，
+// 原来的 7 个术语面板收进底部折叠区（第一次展开才渲染，一进页面不抢数据）。
+// 数据 = /api/dashboard（全局）+ /api/roster（角色卡），全部现算零 token；
+// 接口失败 ⇒ 只留静态骨架，折叠区工具不受影响。
 function renderDesk() {
+  var wrap = el('div', 'cockpit');
+  DOM.view.appendChild(wrap);
+
+  /* ① 机主总览条 —— 人是老板，全机状态一屏看全 */
+  var owner = el('section', 'ck-owner');
+  var ownerMain = el('div', 'ck-owner-main');
+  ownerMain.appendChild(el('span', 'ck-owner-badge', '机主'));
+  var ownerTitle = el('div', 'ck-owner-title');
+  ownerTitle.appendChild(el('div', 'ck-owner-name', '总览'));
+  var ownerSub = el('div', 'ck-owner-sub', '读状态中…');
+  ownerTitle.appendChild(ownerSub);
+  ownerMain.appendChild(ownerTitle);
+  var ownerChips = el('div', 'ck-owner-chips');
+  ownerMain.appendChild(ownerChips);
+  owner.appendChild(ownerMain);
+
+  var todoHead = el('div', 'ck-h', '现在该做什么');
+  var todoBox = el('div', 'ck-todo');
+  owner.appendChild(todoHead);
+  owner.appendChild(todoBox);
+  wrap.appendChild(owner);
+
+  /* ② 角色状态卡 —— 每个 AI 角色一张卡：正在干什么、上次活跃、手上的活 */
+  var team = el('section', 'ck-team');
+  team.appendChild(el('div', 'ck-h', '角色在忙什么'));
+  var cards = el('div', 'ck-cards');
+  cards.appendChild(el('div', 'todo-empty', '读状态中…'));
+  team.appendChild(cards);
+  wrap.appendChild(team);
+
+  /* ③ 高级工具 —— 原 7 面板原样保留，只是收起来 + 标题换成人话 */
+  var tools = el('details', 'ck-tools');
+  var sum = el('summary', '');
+  sum.appendChild(el('span', 'ck-tools-title', '高级工具'));
+  sum.appendChild(el('span', 'ck-tools-sub',
+    '平时看上面就够了；这里收着原始面板：派活台账 / 没人认领的活 / 谁动了哪些文件 / AI 会话 / 文件柜 / 重活轻活怎么分 / 原始状态数据'));
+  tools.appendChild(sum);
   var grid = el('div', 'panel-grid');
   grid.style.gridTemplateColumns = 'repeat(3, 1fr)';
-  var layout = [
-    { id: 'desk-dash', title: '仪表盘', sub: '状态 + 待办', type: 'dashboard', col: 1, row: 1, w: 3, h: 2 },
-    { id: 'desk-dispatch', title: '派单台', sub: '四件套 · 真唤醒 · 台账', type: 'dispatch', col: 1, row: 3, w: 1, h: 3 },
-    { id: 'desk-triage', title: '分诊', sub: '唯一对口 · 三个出口', type: 'triage', col: 2, row: 3, w: 1, h: 3 },
-    { id: 'desk-auth', title: '权限与写痕', sub: '五档 · 越界 · 撞车', type: 'authority', col: 3, row: 3, w: 1, h: 3 },
-    // ↓ 这三个原来挂在「运维」角色上（会话管理 / 文件 / 三类活分流）——
-    //   运维这个角色删掉了，工具不能跟着没 ⇒ 挪到工作台页自己身上。
-    { id: 'desk-sessions', title: '会话管理', sub: '新建 / 钉会话', type: 'sessions', col: 1, row: 6, w: 1, h: 3, bind: true },
-    { id: 'desk-files', title: '文件', sub: '工作台目录内', type: 'file', col: 2, row: 6, w: 1, h: 3, root: '.' },
-    { id: 'desk-gpu', title: '三类活分流', sub: '该不该上 GPU', type: 'gputriage', col: 3, row: 6, w: 1, h: 3 },
-  ];
-  layout.forEach(function (p, i) {
-    p.scenario = 'dispatch';
-    var built = mkPanel(p, i);
-    grid.appendChild(built.wrap);
-    var fn = window.APP_RENDERERS[p.type];
-    if (!fn) { built.body.appendChild(el('div', 'todo-empty', '未知面板类型：' + p.type)); return; }
-    try {
-      var c = fn(built.body, p, built.head);
-      if (typeof c === 'function') STATE.cleanups.push(c);
-    } catch (err) {
-      built.body.appendChild(el('div', 'todo-empty', '面板渲染失败：' + err.message));
-    }
+  tools.appendChild(grid);
+  var built = false;
+  tools.addEventListener('toggle', function () {
+    if (tools.open && !built) { built = true; buildToolPanels(grid); }
   });
-  DOM.view.appendChild(grid);
+  wrap.appendChild(tools);
+
+  function chip(cls, text) { return el('span', 'reg-chip' + (cls ? ' ' + cls : ''), text); }
+
+  function renderOwner(d, r) {
+    var sm = (r && r.summary) || {};
+    var g = d.gate || {};
+    var bits = [];
+    if (sm.onDuty >= 0) bits.push('在岗 ' + sm.onDuty + '/' + sm.panels);
+    else bits.push('在岗 ' + sm.panels + '/' + sm.panels + '（未判定）');
+    bits.push(d.engine && d.engine.up ? '引擎已连' : '引擎没连上');
+    bits.push(g.verdict === 'ok' ? '负载正常 · 可以派活'
+      : g.verdict === 'warn' ? '负载吃紧 · 暂停派活'
+      : g.verdict === 'stop' ? '机器满了 · 别派活'
+      : '负载量不到');
+    ownerSub.textContent = bits.join(' · ');
+
+    ownerChips.innerHTML = '';
+    var unowned = d.triage ? d.triage.unowned : 0;
+    var overdue = d.dispatch ? d.dispatch.overdue : 0;
+    var wait = sm.waitingMe || 0;
+    ownerChips.appendChild(chip(unowned ? 'err' : 'ok', (unowned ? '⚠ ' : '✓ ') + unowned + ' 个活没人认领'));
+    ownerChips.appendChild(chip(overdue ? 'err' : 'ok', (overdue ? '⚠ ' : '✓ ') + overdue + ' 个派出去的活过了时限没回音'));
+    ownerChips.appendChild(chip(wait ? 'wait' : '', wait + ' 个活在等角色办完回话'));
+    if (d.authority && d.authority.violations) ownerChips.appendChild(chip('err', '⚠ ' + d.authority.violations + ' 次越界写入'));
+    if (d.memory && d.memory.over && d.memory.over.length) ownerChips.appendChild(chip('err', '⚠ 交接便签超限'));
+
+    var todo = d.todo || [];
+    todoHead.textContent = '现在该做什么' + (todo.length ? '（' + todo.length + '）' : '');
+    todoBox.innerHTML = '';
+    if (!todo.length) {
+      todoBox.appendChild(el('div', 'ck-clear', '✓ 没有急事。机器能接活，活都有人认领，也没人越界。'));
+      return;
+    }
+    todo.forEach(function (t) {
+      var row = el('div', 'ck-todo-item ' + t.level);
+      row.appendChild(el('div', 'ck-todo-what', t.what));
+      row.appendChild(el('div', 'ck-todo-how', t.how));
+      if (t.action) {
+        var btn = el('button', 'panel-btn solid', t.action.label);
+        btn.addEventListener('click', function () {
+          btn.disabled = true;
+          Promise.resolve(wbAction(t.action)).then(function (res) {
+            btn.disabled = false;
+            if (res && res.ok !== false) { wbToast('做完了'); load(); }
+          }).catch(function (e) {
+            btn.disabled = false;
+            wbToast('没做成：' + (e && e.message || e), true);
+          });
+        });
+        row.appendChild(btn);
+      }
+      todoBox.appendChild(row);
+    });
+  }
+
+  function renderTeam(r) {
+    cards.innerHTML = '';
+    var roles = (r && r.roles) || [];
+    if (!roles.length) { cards.appendChild(el('div', 'todo-empty', '还没登记任何角色 —— 去「已登记」页添一个')); return; }
+    roles.forEach(function (st) {
+      var card = el('div', 'ck-card' + (st.onDuty === false ? ' off' : ''));
+      var head = el('div', 'ck-card-head');
+      head.appendChild(el('span', 'ck-card-icon', st.icon || '●'));
+      head.appendChild(el('span', 'ck-card-name', st.name));
+      head.appendChild(el('span', 'ck-card-state ' + (st.onDuty === true ? 'ok' : 'off'),
+        !st.hasPanel ? '工具角色'
+        : st.onDuty === true ? '● 在岗'
+        : st.onDuty === false ? '○ 离线'
+        : '在岗？'));
+      card.appendChild(head);
+
+      // 正在干什么 = §〇 交接便签第一行 —— 角色自己写的「我当前在忙什么」
+      card.appendChild(el('div', 'ck-card-doing',
+        st.sec0Line ? st.sec0Line
+        : st.hasPanel ? '（还没写正在干什么）'
+        : '没有 AI 会话，纯工具页'));
+
+      if (st.lastAt) card.appendChild(el('div', 'ck-card-meta',
+        '上次活跃 ' + relTime(st.lastAt) + (st.lastAct ? ' · ' + st.lastAct : '')));
+
+      var chips = el('div', 'ck-card-chips');
+      if (st.unacked) chips.appendChild(chip('err', '它派出去 ' + st.unacked + ' 个活没人回'));
+      if (st.waitingMe) chips.appendChild(chip('wait', '等它回话 ' + st.waitingMe + ' 个活'));
+      if (st.todo) chips.appendChild(chip('', '待办 ' + st.todo));
+      if (st.sec0Over) chips.appendChild(chip('err', '交接便签超限'));
+      if (chips.childNodes.length) card.appendChild(chips);
+
+      var open = el('button', 'panel-btn', '打开');
+      open.addEventListener('click', function () { STATE.mode = 'scenes'; openScene(st.id); });
+      card.appendChild(open);
+      cards.appendChild(card);
+    });
+  }
+
+  function load() {
+    Promise.all([api('GET', '/api/dashboard'), api('GET', '/api/roster')])
+      .then(function (rs) {
+        if (!rs[0] || !rs[0].ok) { ownerSub.textContent = '状态读不到（仪表盘接口没回）'; return; }
+        renderOwner(rs[0].dashboard || rs[0], rs[1]);
+        renderTeam(rs[1]);
+      })
+      .catch(function (e) { ownerSub.textContent = '状态读不到：' + (e && e.message || e); });
+  }
+  load();
+  var timer = setInterval(load, 15000);
+  STATE.cleanups.push(function () { clearInterval(timer); });
+
+  /* 原 7 面板 —— 渲染逻辑一个字不动（都在 window.APP_RENDERERS），只换标题 */
+  function buildToolPanels(grid) {
+    var layout = [
+      { id: 'desk-dash', title: '原始状态数据', sub: '引擎 · 负载 · 台账数字', type: 'dashboard', col: 1, row: 1, w: 3, h: 2 },
+      { id: 'desk-dispatch', title: '派活台账', sub: '谁派给谁 · 办完没有', type: 'dispatch', col: 1, row: 3, w: 1, h: 3 },
+      { id: 'desk-triage', title: '没人认领的活', sub: '该归谁管 · 三个出口', type: 'triage', col: 2, row: 3, w: 1, h: 3 },
+      { id: 'desk-auth', title: '谁动了哪些文件', sub: '越界 · 撞车 · 写入权', type: 'authority', col: 3, row: 3, w: 1, h: 3 },
+      // ↓ 这三个原来挂在「运维」角色上 —— 运维删掉了，工具跟着挪到工作台页自己身上。
+      { id: 'desk-sessions', title: 'AI 会话', sub: '新建 / 绑定到角色', type: 'sessions', col: 1, row: 6, w: 1, h: 3, bind: true },
+      { id: 'desk-files', title: '文件柜', sub: '工作台目录内', type: 'file', col: 2, row: 6, w: 1, h: 3, root: '.' },
+      { id: 'desk-gpu', title: '重活轻活怎么分', sub: '要不要上 GPU', type: 'gputriage', col: 3, row: 6, w: 1, h: 3 },
+    ];
+    layout.forEach(function (p, i) {
+      p.scenario = 'dispatch';
+      var b = mkPanel(p, i);
+      grid.appendChild(b.wrap);
+      var fn = window.APP_RENDERERS[p.type];
+      if (!fn) { b.body.appendChild(el('div', 'todo-empty', '未知面板类型：' + p.type)); return; }
+      try {
+        var c = fn(b.body, p, b.head);
+        if (typeof c === 'function') STATE.cleanups.push(c);
+      } catch (err) {
+        b.body.appendChild(el('div', 'todo-empty', '面板渲染失败：' + err.message));
+      }
+    });
+  }
 }
 
 /* ── 面板外壳 ──────────────────────────────────────────────────── */
@@ -2324,7 +2527,7 @@ function wbShellHtml() {
     '  <nav id="mainnav">',
     '    <button class="navbtn active" data-mode="scenes">场景</button>',
     '    <button class="navbtn" data-mode="registry">注册</button>',
-    '    <button class="navbtn" data-mode="desk">工作台</button>',
+    '    <button class="navbtn" data-mode="desk">总览</button>',
     '  </nav>',
     '  <div class="top-right"><span id="status-dot" class="status-dot"></span><span id="status-text">连接中…</span></div>',
     '</header>',
