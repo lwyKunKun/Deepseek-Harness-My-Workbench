@@ -2869,7 +2869,7 @@ export async function handleRequest(req, res) {
       sendJson(res, 200, {
         ok: true,
         rows: scores.list(),
-        hard: scores.HARD_ITEMS,
+        hard: scores.getHardItems(),
         bonus: scores.BONUS_ITEMS,
         verdicts: scores.VERDICTS,
       });
@@ -2887,7 +2887,22 @@ export async function handleRequest(req, res) {
       const body = JSON.parse((await readBody(req)) || '{}');
       if (!getScene('partner')) { sendJson(res, 404, { ok: false, error: '没有这个场景：partner' }); return; }
       const r = scores.update(body.id, body);
-      if (r.ok) actlog.append({ scene: 'partner', actor: 'user', action: '改评分卡', target: '#' + r.row.id + ' ' + r.row.name, detail: body.verdict ? '结论 ' + body.verdict : '改称呼' });
+      if (r.ok) {
+        const bits = [];
+        if (body.verdict != null) bits.push('结论 ' + (body.verdict || '清空'));
+        if (body.job != null) bits.push('职业');
+        if (body.channel != null) bits.push('渠道');
+        if (body.info != null) {
+          const ks = Object.keys(body.info).filter((k) => scores.INFO_ITEMS[k] != null);
+          bits.push('基本信息(' + ks.map((k) => scores.INFO_ITEMS[k]).join('/') + ')');
+        }
+        if (body.name != null) bits.push('称呼');
+        actlog.append({
+          scene: 'partner', actor: 'user', action: '改评分卡',
+          target: '#' + r.row.id + ' ' + r.row.name,
+          detail: bits.join('·') || '改字段',
+        });
+      }
       sendJson(res, r.ok ? 200 : 400, r);
       return;
     }
@@ -2895,10 +2910,19 @@ export async function handleRequest(req, res) {
       const body = JSON.parse((await readBody(req)) || '{}');
       if (!getScene('partner')) { sendJson(res, 404, { ok: false, error: '没有这个场景：partner' }); return; }
       const r = scores.score(body.id, body.kind, body.key, body.value, body.note);
-      if (r.ok) actlog.append({
-        scene: 'partner', actor: body.actor === 'ai' ? 'ai' : 'user', action: '打分',
-        target: '#' + r.row.id + ' ' + r.row.name, detail: body.kind + '·' + body.key + '=' + body.value,
-      });
+      if (r.ok) {
+        if (body.kind === 'rule') {
+          actlog.append({
+            scene: 'partner', actor: body.actor === 'ai' ? 'ai' : 'user', action: '改标准',
+            target: body.key, detail: String(body.value || '').slice(0, 80),
+          });
+        } else {
+          actlog.append({
+            scene: 'partner', actor: body.actor === 'ai' ? 'ai' : 'user', action: '打分',
+            target: '#' + r.row.id + ' ' + r.row.name, detail: body.kind + '·' + body.key + '=' + body.value,
+          });
+        }
+      }
       sendJson(res, r.ok ? 200 : 400, r);
       return;
     }

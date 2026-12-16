@@ -1125,16 +1125,34 @@ PANELS.ideas = function (body, meta, head) {
 };
 
 /* ── 3d. scorecard：评分卡（找对象标准：每相处一个人一张卡，逐条打评判标准的分）──
- * 主表格一行一人：称呼 / 硬性通过 / 红线 / 加分 / 评级（按项目信息 §四 规则算）/ 结论 / 操作。
- * 点「详情」看全部：硬性 H1–H12 逐项 ✓✗?（可直接点着改）、红线 R1–R5、
- * 加分 S1–S10 逐项分数＋事由（详情里直接改）。
- * 标准定义从 /api/partner/scores 带回（HARD_ITEMS / BONUS_ITEMS），不写死在前端。
+ * 主表格一行一人：序号 / 称呼 / 职业（展示）/ 认识渠道（展示）/ 硬性 / 红线 / 加分 / 评级 / 结论 / 操作。
+ * 职业 / 渠道 / 星座 / MBTI / 备注 都在「打分」详情弹窗里填。
+ * 点「打分」看详情：基本信息 × 硬性打分合并一张表（每行 = 项目 + 他的情况 + 全局标准值 + 核实状态），
+ * 职业 / 渠道 / 星座 / MBTI / 备注挂表尾只填不打分，另有红线 + 加分 + 结论。
+ * 标准定义从 /api/partner/scores 带回（getHardItems 合并 hardRules 覆盖），不写死在前端。
  */
 PANELS.scorecard = function (body, meta, head) {
   var acts = wbHeadActs(head, meta.id);
   var HARD = {};   // H1 → [名称, 标准]
   var BONUS = {};  // S1 → [名称, ★?]
   var VERDICTS = [];
+  var COLS = 10;
+  // 硬性行 ↔ 基本信息「他的情况」字段映射（后端 INFO_ITEMS 同名；第二位非空 = 行内小标签）
+  var HARD_INFO = {
+    H1: [['age']],
+    H2: [['height']],
+    H3: [['weight']],
+    H4: [['housing']],
+    H5: [['car']],
+    H6: [['smoke']],
+    H7: [['tattoo']],
+    H8: [['marriage']],
+    H9: [['settle']],
+    H10: [['relationship']],
+    H11: [['cards']],
+    H12: [['drink']],
+    H13: [['education']],
+  };
 
   wbHeadButton(head, '开一张卡', '相处一个人开一张（只要称呼）', function () { addCard(); });
 
@@ -1142,7 +1160,7 @@ PANELS.scorecard = function (body, meta, head) {
   tbl.className = 'ideas-tbl scorecard-tbl';
   var thead = document.createElement('thead');
   var trh = document.createElement('tr');
-  ['称呼', '硬性 12 项', '红线', '加分', '评级', '结论', '操作'].forEach(function (t) {
+  ['序号', '称呼', '职业', '认识渠道', '硬性条件', '红线', '加分', '评级', '结论', '操作'].forEach(function (t) {
     var th = document.createElement('th');
     th.textContent = t;
     trh.appendChild(th);
@@ -1195,10 +1213,93 @@ PANELS.scorecard = function (body, meta, head) {
     return wrap;
   }
 
+  /** 列表/详情共用：改行上字段（职业 / 认识渠道 / 备注），失焦保存。 */
+  function profileInput(row, field, placeholder, cls, maxLen) {
+    var inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = cls || 'sc-info-input';
+    inp.placeholder = placeholder;
+    inp.value = row[field] || '';
+    inp.maxLength = maxLen || 40;
+    var push = function () {
+      var v = inp.value.trim();
+      if (v === (row[field] || '')) return;
+      var body = { id: row.id };
+      body[field] = v;
+      wbApi('POST', '/api/partner/scores/update', body)
+        .then(function (r) {
+          if (!r || !r.ok) { wbToast('没记上：' + ((r && r.error) || ''), true); inp.value = row[field] || ''; return; }
+          row[field] = r.row[field] || '';
+          inp.value = row[field];
+        });
+    };
+    inp.addEventListener('change', push);
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+    });
+    return inp;
+  }
+
+  /** 详情基本信息：改 info 字段（年龄/身高/星座/MBTI/…，他本人的情况），失焦保存。 */
+  function infoInput(row, field, placeholder) {
+    var inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'sc-info-input';
+    inp.placeholder = placeholder || '他的情况';
+    inp.value = (row.info && row.info[field]) || '';
+    inp.maxLength = 40;
+    var push = function () {
+      var v = inp.value.trim();
+      var cur = (row.info && row.info[field]) || '';
+      if (v === cur) return;
+      var info = {};
+      info[field] = v;
+      wbApi('POST', '/api/partner/scores/update', { id: row.id, info: info })
+        .then(function (r) {
+          if (!r || !r.ok) { wbToast('没记上：' + ((r && r.error) || ''), true); inp.value = cur; return; }
+          row.info = r.row.info || row.info;
+          inp.value = (row.info && row.info[field]) || '';
+        });
+    };
+    inp.addEventListener('change', push);
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+    });
+    return inp;
+  }
+
+  /** 硬性标准文案输入：改的是全局 hardRules（所有卡共用），失焦保存。 */
+  function ruleInput(key) {
+    var inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'sc-rule-input';
+    inp.placeholder = '标准值，如 27–35 岁';
+    inp.value = (HARD[key] && HARD[key][1]) || '';
+    inp.maxLength = 80;
+    inp.title = '改这里会改全局标准（不因某个人放水）';
+    var push = function () {
+      var v = inp.value.trim();
+      var cur = (HARD[key] && HARD[key][1]) || '';
+      if (v === cur) return;
+      wbApi('POST', '/api/partner/scores/score', { id: 0, kind: 'rule', key: key, value: v })
+        .then(function (r) {
+          if (!r || !r.ok) { wbToast('标准没改上：' + ((r && r.error) || ''), true); inp.value = cur; return; }
+          HARD = r.hard || HARD;
+          inp.value = (HARD[key] && HARD[key][1]) || '';
+        });
+    };
+    inp.addEventListener('change', push);
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); inp.blur(); }
+    });
+    return inp;
+  }
+
   function score(row, kind, key, value, note) {
     wbApi('POST', '/api/partner/scores/score', { id: row.id, kind: kind, key: key, value: value, note: note })
       .then(function (r) {
         if (!r || !r.ok) { wbToast('没记上：' + ((r && r.error) || ''), true); load(); return; }
+        if (kind === 'rule') { HARD = r.hard || HARD; return; }
         row.hard = r.row.hard; row.red = r.row.red; row.bonus = r.row.bonus;
         Object.assign(row, r.summary);
         renderRows(rowsCache);
@@ -1217,14 +1318,49 @@ PANELS.scorecard = function (body, meta, head) {
     card.appendChild(wbEl('h3', '', '评分卡 · ' + row.name + '（#' + row.id + '）'));
     card.appendChild(wbEl('p', 'dialog-p', '开卡 ' + new Date(row.createdAt).toLocaleDateString()));
 
+    // 基本信息 × 硬性打分（合并一张表）：每行 = 项目 + 他的情况（逐人填）
+    // + 标准值（全局共用，可改）+ 核实状态。H11 拆抽烟/打牌/喝酒三个小输入。
     card.appendChild(wbEl('div', 'ideas-detail-label', '硬性条件（' + row.hardPass + ' 过 / ' + row.hardFail + ' 不过 / ' + row.hardUnknown + ' 待核实）'));
+    card.appendChild(wbEl('div', 'sc-rule-hint', '「他的情况」逐人填；标准值全局共用可直接改；右侧选核实状态'));
     var hardList = wbEl('div', 'sc-hard');
     Object.keys(HARD).forEach(function (key) {
       var line = wbEl('div', 'sc-hard-line');
       line.appendChild(wbEl('span', 'sc-key', key));
       line.appendChild(wbEl('span', 'sc-name', HARD[key][0]));
-      line.appendChild(wbEl('span', 'sc-rule', HARD[key][1]));
+      var cell = wbEl('div', 'sc-info-cell');
+      (HARD_INFO[key] || []).forEach(function (f) {
+        if (f[1]) {
+          var mini = wbEl('div', 'sc-info-mini');
+          mini.appendChild(wbEl('span', 'sc-info-tag', f[1]));
+          mini.appendChild(infoInput(row, f[0]));
+          cell.appendChild(mini);
+        } else {
+          cell.appendChild(infoInput(row, f[0]));
+        }
+      });
+      line.appendChild(cell);
+      line.appendChild(ruleInput(key));
       line.appendChild(stChip(row, key));
+      hardList.appendChild(line);
+    });
+    // 职业 / 认识渠道 / 星座 / MBTI / 备注：只填不打分，挂同一张表末尾
+    // 「top」= 行上字段（profileInput），「info」= info 字段（infoInput）
+    [
+      ['top', 'job', '职业', '填写职业…', 40],
+      ['top', 'channel', '认识渠道', '如：朋友介绍 / 相亲 / 社交软件…', 40],
+      ['info', 'zodiac', '星座', '如：天蝎座', 40],
+      ['info', 'mbti', 'MBTI', '如：INTJ', 40],
+      ['top', 'note', '备注', '想记点什么（怎么认识的、细节、印象…）', 200],
+    ].forEach(function (f) {
+      var line = wbEl('div', 'sc-hard-line');
+      line.appendChild(wbEl('span', 'sc-key', '—'));
+      line.appendChild(wbEl('span', 'sc-name', f[2]));
+      var cell = wbEl('div', 'sc-info-cell');
+      cell.appendChild(f[0] === 'info'
+        ? infoInput(row, f[1], f[3])
+        : profileInput(row, f[1], f[3], 'sc-info-input', f[4]));
+      line.appendChild(cell);
+      line.appendChild(wbEl('span', 'sc-tail'));
       hardList.appendChild(line);
     });
     card.appendChild(hardList);
@@ -1301,7 +1437,9 @@ PANELS.scorecard = function (body, meta, head) {
   function addCard() {
     wbDialog({
       title: '开一张评分卡',
-      fields: [{ key: 'name', label: '称呼（以后就认这个）', type: 'text', value: '' }],
+      fields: [
+        { key: 'name', label: '称呼（以后就认这个）', type: 'text', value: '' },
+      ],
       submitText: '开卡',
       validate: function (v) { return String(v.name || '').trim() ? '' : '要个称呼'; },
       onSubmit: function (v) {
@@ -1336,16 +1474,21 @@ PANELS.scorecard = function (body, meta, head) {
     if (!rows.length) {
       var tr = document.createElement('tr');
       var td = document.createElement('td');
-      td.colSpan = 7;
+      td.colSpan = COLS;
       td.className = 'ideas-empty';
       td.textContent = '还没有卡 —— 相处一个人开一张，头部「开一张卡」';
       tr.appendChild(td);
       tbody.appendChild(tr);
       return;
     }
-    rows.forEach(function (row) {
+    rows.forEach(function (row, i) {
       var tr = document.createElement('tr');
+      tr.appendChild(wbEl('td', 'sc-no-td', String(i + 1)));
       tr.appendChild(wbEl('td', 'sc-name-td', row.name));
+      var jobTd = wbEl('td', 'sc-job-td', row.job || '—');
+      tr.appendChild(jobTd);
+      var chTd = wbEl('td', 'sc-channel-td', row.channel || '—');
+      tr.appendChild(chTd);
       var hardTd = wbEl('td', 'sc-hard-td');
       var label = row.hardPass + '/' + Object.keys(HARD).length + (row.hardFail ? ' ❌' : ' ✅');
       if (row.hardUnknown) label += '（' + row.hardUnknown + ' 待核实）';

@@ -1882,17 +1882,39 @@ table.ideas-tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-sm
 .ideas-pager-info { white-space: nowrap; }
 /* ── 评分卡（scorecard）：主表格 + 详情弹层逐项打分 ── */
 .scorecard-tbl .sc-name-td { font-weight: 600; white-space: nowrap; }
+.scorecard-tbl .sc-no-td { color: var(--text-dim); font-size: var(--fs-sm); width: 40px; text-align: center; }
 .sc-hard-td, .sc-red-td, .sc-bonus-td, .sc-rating-td, .sc-verdict-td { white-space: nowrap; font-size: var(--fs-sm); }
+.sc-job-td, .sc-channel-td { min-width: 110px; font-size: var(--fs-sm); }
 .rt-good { color: var(--ok); font-weight: 600; }
 .rt-bad { color: var(--err); font-weight: 600; }
 .rt-mid { color: var(--warn); }
 .rt-wait { color: var(--text-dim); }
-/* 详情里的硬性 / 红线逐项行 */
+.sc-rule-hint { font-size: var(--fs-xs); color: var(--accent); margin: 0 0 6px; }
+/* 详情里的硬性 / 红线逐项行（「他的情况」与打分合并在同一行） */
 .sc-hard { display: flex; flex-direction: column; gap: 4px; }
 .sc-hard-line { display: flex; align-items: center; gap: 8px; padding: 3px 6px; background: var(--bg-soft); border-radius: 6px; }
 .sc-hard-line .sc-key { color: var(--text-dim); font-size: var(--fs-xs); min-width: 32px; font-family: var(--mono); }
 .sc-hard-line .sc-name { min-width: 84px; font-size: var(--fs-sm); font-weight: 600; }
+.sc-hard-line .sc-info-cell { flex: 2; display: flex; gap: 6px; min-width: 0; }
+.sc-hard-line .sc-info-input {
+  flex: 1; min-width: 0;
+  background: var(--bg-panel); color: var(--text);
+  border: var(--line-1); border-radius: 4px;
+  padding: 4px 8px; font-size: var(--fs-sm);
+}
+.sc-hard-line .sc-info-input:focus { border-color: var(--accent); outline: none; }
+.sc-hard-line .sc-info-input::placeholder { color: var(--text-dim); opacity: .7; }
+.sc-info-mini { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.sc-info-tag { font-size: var(--fs-xs); color: var(--text-dim); white-space: nowrap; }
+.sc-hard-line .sc-tail { flex: 1; }
 .sc-hard-line .sc-rule { flex: 1; color: var(--text-dim); font-size: var(--fs-xs); }
+.sc-hard-line .sc-rule-input {
+  flex: 1; min-width: 0;
+  background: var(--bg-panel); color: var(--text);
+  border: var(--line-1); border-radius: 4px;
+  padding: 4px 8px; font-size: var(--fs-sm);
+}
+.sc-hard-line .sc-rule-input:focus { border-color: var(--accent); outline: none; }
 .sc-hard-line select { background: var(--bg-panel); color: var(--text); border: var(--line-1); border-radius: 4px; font-size: var(--fs-xs); padding: 1px 4px; }
 /* 加分逐项行 */
 .sc-bonus-list { display: flex; flex-direction: column; gap: 4px; }
