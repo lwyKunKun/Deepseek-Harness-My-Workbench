@@ -24,7 +24,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-export const inject = ['webServer', 'connection'];
+// 认证走 webServer.register({ auth: 'required' })，不再依赖 connection.requestRejection
+export const inject = ['webServer'];
 
 /** 工作台的代码与数据在哪：配置 > 环境变量 > <当前目录>/workbench > 插件自身目录。 */
 function resolveRoot(config) {
@@ -107,52 +108,66 @@ export function apply(ctx, config = {}) {
   const root = resolveRoot(config);
   const mount = String(config.mountPath || '/workbench').replace(/\/+$/, '') || '/workbench';
 
-  const handler = async (req, res) => {
-    // ① 认证：跟引擎自己的路由一个口径
-    const rejection = ctx.connection.requestRejection({ headers: req.headers });
-    if (rejection) {
-      sendText(res, rejection, '需要先在 DSH 界面登录（浏览器里已经有 cookie 才算数）');
-      return;
-    }
-
-    // ② 把前缀摘掉，剩下的交给工作台自己的路由
-    const raw = req.url || '/';
-    const q = raw.indexOf('?');
-    const pathname = q < 0 ? raw : raw.slice(0, q);
-    const search = q < 0 ? '' : raw.slice(q);
-    if (pathname !== mount && !pathname.startsWith(mount + '/')) {
-      sendText(res, 404, '不在工作台范围内');
-      return;
-    }
-    const sub = pathname.slice(mount.length) || '/';
-
-    let wb;
+  // 认证交给 webServer 的 auth:'required'（cookie / Host / Origin 由引擎统一把关）。
+  // 旧代码调 ctx.connection.requestRejection —— 当前 dsh 已无此 API，一调用就抛错，
+  // webserver 吞掉后回 400 空包，浏览器 script.onerror ⇒「工作台脚本加载失败」。
+  const handler = async (req, res, _peer) => {
     try {
-      wb = await loadWorkbench(root);
+      // ① 把前缀摘掉，剩下的交给工作台自己的路由
+      const raw = req.url || '/';
+      const q = raw.indexOf('?');
+      const pathname = q < 0 ? raw : raw.slice(0, q);
+      const search = q < 0 ? '' : raw.slice(q);
+      if (pathname !== mount && !pathname.startsWith(mount + '/')) {
+        sendText(res, 404, '不在工作台范围内');
+        return;
+      }
+      const sub = pathname.slice(mount.length) || '/';
+
+      // ② 嵌入用的静态资源：不依赖 server.mjs，避免每次请求都 re-import
+      const webDir = path.join(root, 'frontend', 'web');
+      if (sub === '/embed.css') {
+        const file = path.join(webDir, 'style.css');
+        if (!fs.existsSync(file)) { sendText(res, 404, '找不到 style.css'); return; }
+        sendText(res, 200, toEmbedCss(fs.readFileSync(file, 'utf8')), 'text/css; charset=utf-8');
+        return;
+      }
+      if (sub === '/bundle.js') {
+        const read = (f) => {
+          const p = path.join(webDir, f);
+          return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
+        };
+        sendText(res, 200, toBundleJs(read('menu.js'), read('panels.js'), read('app.js')), 'text/javascript; charset=utf-8');
+        return;
+      }
+
+      let wb;
+      try {
+        wb = await loadWorkbench(root);
+      } catch (err) {
+        sendText(res, 500, '工作台装载失败：' + (err && err.message ? err.message : String(err)));
+        return;
+      }
+
+      req.url = sub + search;
+      await wb.srv.handleRequest(req, res);
     } catch (err) {
-      sendText(res, 500, '工作台装载失败：' + (err && err.message ? err.message : String(err)));
-      return;
+      const msg = err && err.message ? err.message : String(err);
+      ctx.logger?.warn?.('工作台路由异常：' + msg);
+      if (!res.headersSent) {
+        sendText(res, 500, '工作台路由异常：' + msg);
+      } else {
+        try { res.destroy(); } catch (_) { /* ignore */ }
+      }
     }
-
-    // ③ 嵌入用的两份资源
-    if (sub === '/embed.css') {
-      const file = path.join(wb.cfg.PATHS.web, 'style.css');
-      if (!fs.existsSync(file)) { sendText(res, 404, '找不到 style.css'); return; }
-      sendText(res, 200, toEmbedCss(fs.readFileSync(file, 'utf8')), 'text/css; charset=utf-8');
-      return;
-    }
-    if (sub === '/bundle.js') {
-      const web = wb.cfg.PATHS.web;
-      const read = (f) => (fs.existsSync(path.join(web, f)) ? fs.readFileSync(path.join(web, f), 'utf8') : '');
-      sendText(res, 200, toBundleJs(read('menu.js'), read('panels.js'), read('app.js')), 'text/javascript; charset=utf-8');
-      return;
-    }
-
-    req.url = sub + search;
-    await wb.srv.handleRequest(req, res);
   };
 
-  const disposeRoute = ctx.webServer.register({ kind: 'prefix', path: mount, handler });
+  const disposeRoute = ctx.webServer.register({
+    kind: 'prefix',
+    path: mount,
+    auth: 'required',
+    handler,
+  });
 
   // 面板代理端口：每个 AI 面板一个独立 origin（详见文件头）
   // 顺便挂「AI 自动总结」的巡检定时器：常驻会话每跑完一轮 ⇒ 自动派单刷新 §〇。

@@ -32,13 +32,26 @@ window.__ModuleLoader__.load({
         // 先告诉 app.js「别自己启动」—— 启动由插件来掌握
         window.__WB_MANUAL_BOOT = true;
 
-        const cssPromise = fetch(MOUNT_PATH + '/embed.css').then((r) => r.text());
-        const scriptPromise = new Promise((resolve, reject) => {
-          const s = document.createElement('script');
-          s.src = MOUNT_PATH + '/bundle.js';
-          s.onload = () => resolve();
-          s.onerror = () => reject(new Error('工作台脚本加载失败'));
-          document.head.appendChild(s);
+        // 先用 fetch 拉 bundle，好把 HTTP 状态/正文带进错误（script.onerror 只知道「失败」）
+        const cssPromise = fetch(MOUNT_PATH + '/embed.css', { cache: 'no-store' }).then(async (r) => {
+          if (!r.ok) throw new Error('embed.css HTTP ' + r.status);
+          return r.text();
+        });
+        const scriptPromise = fetch(MOUNT_PATH + '/bundle.js', { cache: 'no-store' }).then(async (r) => {
+          const text = await r.text();
+          if (!r.ok) {
+            throw new Error('bundle.js HTTP ' + r.status + (text ? '：' + text.slice(0, 160) : ''));
+          }
+          // 用 blob URL 注入，保留经典 script 执行路径，同时能捕获正文异常
+          const blob = new Blob([text], { type: 'text/javascript' });
+          const url = URL.createObjectURL(blob);
+          await new Promise((resolve, reject) => {
+            const s = document.createElement('script');
+            s.src = url;
+            s.onload = () => { URL.revokeObjectURL(url); resolve(); };
+            s.onerror = () => { URL.revokeObjectURL(url); reject(new Error('工作台脚本执行失败')); };
+            document.head.appendChild(s);
+          });
         });
         const [css] = await Promise.all([cssPromise, scriptPromise]);
         return { css };
