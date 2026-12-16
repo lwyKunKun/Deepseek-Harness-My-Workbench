@@ -1,29 +1,40 @@
-/* style.css —— 工作台皮肤
+/* style.css —— 工作台皮肤（马卡龙糖果亮色 🍬）
  *
  * 三层变量：
  *   ① 主色板  ② 形状/间距/字号  ③ 描边
  * 想换风格只改 ①，别的都引用它。
+ * 2026-12 从深蓝灰暗色换成奶油白底的马卡龙糖果风：
+ * 深可可色文字、粉色主强调、白卡片浮在奶油米白波点底上，
+ * 页签 / 图标 / 卡片按位置轮换糖果色（见文末「糖果色轮换」）。
  */
 
 :root {
-  /* ① 主色板 */
-  --bg: #0b0d12;
-  --bg-panel: #131722;
-  --bg-panel-hover: #1a2030;
-  --bg-soft: #0f131c;
-  --border: #232a3a;
-  --text: #e6e8ee;
-  --text-dim: #8b93a7;
-  --accent: #4f8cff;
-  --accent-soft: rgba(79, 140, 255, .14);
-  --ok: #34c98f;
-  --warn: #e5b355;
-  --err: #ef5d6d;
+  /* ① 主色板 —— 马卡龙糖果 */
+  --bg: #fdf5f8;              /* 奶油米白（带波点，见 body） */
+  --bg-panel: #ffffff;        /* 卡片白 */
+  --bg-panel-hover: #f8ecf3;  /* 悬停淡粉 */
+  --bg-soft: #faf2f7;         /* 输入框 / 内嵌块软粉白 */
+  --border: #eedbe6;          /* 粉灰描边 */
+  --text: #000000;            /* 纯黑：全站正文 */
+  --text-dim: #000000;        /* 次要文字也用纯黑，只靠字号/字重区分层级 */
+  --accent: #d94c85;           /* 主强调：马卡龙粉（加深一档保证可读） */
+  --accent-soft: rgba(217, 76, 133, .13);
+  --ok: #12805a;              /* 薄荷绿（加深，白底可读） */
+  --warn: #b06e14;            /* 焦糖橙（加深，白底可读） */
+  --err: #d12341;             /* 树莓红（加深，白底可读） */
 
-  /* ② 形状 / 间距 / 字号 */
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
+  /* 糖果轮换色（页签 / 图标按位置轮着用，见文末） */
+  --candy-1: #d94c85;  /* 粉 */
+  --candy-2: #a06cd5;  /* 紫 */
+  --candy-3: #5ba8ec;  /* 蓝 */
+  --candy-4: #35b58c;  /* 薄荷 */
+  --candy-5: #f2a65a;  /* 蜜桃 */
+  --candy-6: #ef7b7b;  /* 珊瑚 */
+
+  /* ② 形状 / 间距 / 字号（圆角比暗色版更圆一点，软fufu） */
+  --r-sm: 10px;
+  --r-md: 16px;
+  --r-lg: 20px;
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -33,8 +44,8 @@
   --fs-sm: 12px;
   --fs-md: 13px;
   --fs-lg: 15px;
-  --sh-1: 0 1px 2px rgba(0, 0, 0, .3);
-  --sh-2: 0 8px 24px rgba(0, 0, 0, .45);
+  --sh-1: 0 1px 2px rgba(80, 60, 70, .08);
+  --sh-2: 0 8px 24px rgba(80, 60, 70, .16);
   --line-1: 1px solid var(--border);
   --dur: 120ms;
 
@@ -51,7 +62,13 @@ html, body {
 }
 
 body {
-  background: var(--bg);
+  /* 奶油米白 + 双层波点（粉/紫各一层，错开摆），可爱但不吵 */
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(rgba(217, 76, 133, .07) 1.5px, transparent 1.5px),
+    radial-gradient(rgba(160, 108, 213, .06) 1.5px, transparent 1.5px);
+  background-size: 28px 28px;
+  background-position: 0 0, 14px 14px;
   color: var(--text);
   font-family: var(--sans);
   font-size: var(--fs-md);
@@ -64,7 +81,7 @@ body {
 #scenebar {
   flex: 0 0 auto;
   border-bottom: var(--line-1);
-  background: linear-gradient(180deg, #10141d, #0c0f16);
+  background: linear-gradient(180deg, #ffffff, #fdf3f8);
 }
 .scenebar-inner {
   display: flex;
@@ -113,8 +130,9 @@ body {
 .tab:hover { background: var(--bg-panel-hover); color: var(--text); }
 .tab.active {
   background: var(--accent-soft);
-  border-color: rgba(79, 140, 255, .4);
+  border-color: rgba(217, 76, 133, .45);
   color: var(--text);
+  font-weight: 600;
 }
 .tab.dragging { opacity: .5; }
 .tab.drop { border-color: var(--accent); }
@@ -130,26 +148,31 @@ body {
   width: 8px; height: 8px;
   border-radius: 50%;
   background: var(--text-dim);
-  box-shadow: 0 0 0 3px rgba(139, 147, 167, .12);
+  box-shadow: 0 0 0 3px rgba(142, 127, 139, .15);
 }
-.status-dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(52, 201, 143, .15); }
-.status-dot.bad { background: var(--err); box-shadow: 0 0 0 3px rgba(239, 93, 109, .15); }
+.status-dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(24, 167, 116, .15); }
+.status-dot.bad { background: var(--err); box-shadow: 0 0 0 3px rgba(230, 69, 95, .15); }
 #status-text { color: var(--text-dim); font-size: var(--fs-sm); }
 
 .chip {
   border: var(--line-1);
   background: var(--bg-panel);
   color: var(--text-dim);
-  border-radius: var(--r-sm);
-  padding: 4px 10px;
+  border-radius: 999px;
+  padding: 4px 12px;
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
   transition: all var(--dur);
 }
-.chip:hover { color: var(--text); border-color: var(--accent); }
-.chip.solid { background: var(--accent); border-color: var(--accent); color: #fff; }
-.chip.solid:hover { filter: brightness(1.1); }
+.chip:hover { color: var(--accent); border-color: var(--accent); }
+.chip.solid {
+  background: linear-gradient(135deg, #d94c85, #a06cd5);
+  border: none;
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(217, 76, 133, .35);
+}
+.chip.solid:hover { filter: brightness(1.08); box-shadow: 0 3px 12px rgba(217, 76, 133, .45); }
 
 /* ── 网格 ───────────────────────────────────────────────────────── */
 #grid-wrap {
@@ -182,20 +205,24 @@ body {
   overflow: hidden;
   box-shadow: var(--sh-1);
 }
+/* 卡片顶上一条糖果彩虹线（粉→紫→蓝→薄荷），五彩斑斓但不抢戏 */
 .panel::before {
   content: "";
   position: absolute;
   inset: 0 0 auto 0;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, rgba(79, 140, 255, .35), transparent);
+  height: 2px;
+  background: linear-gradient(90deg,
+    rgba(217, 76, 133, 0), rgba(217, 76, 133, .55),
+    rgba(160, 108, 213, .5), rgba(91, 168, 236, .5),
+    rgba(53, 181, 140, .5), rgba(217, 76, 133, 0));
 }
 .panel.expanded {
-  box-shadow: var(--sh-2), 0 0 0 1px rgba(79, 140, 255, .5);
+  box-shadow: var(--sh-2), 0 0 0 1.5px rgba(217, 76, 133, .45);
 }
 .panel-slot {
-  border: 1px dashed rgba(79, 140, 255, .35);
+  border: 1.5px dashed rgba(217, 76, 133, .4);
   border-radius: var(--r-md);
-  background: rgba(79, 140, 255, .05);
+  background: rgba(217, 76, 133, .05);
   min-height: 0;
 }
 
@@ -206,7 +233,7 @@ body {
   gap: var(--sp-2);
   padding: 7px var(--sp-3);
   border-bottom: var(--line-1);
-  background: linear-gradient(180deg, rgba(255, 255, 255, .025), transparent);
+  background: linear-gradient(180deg, rgba(217, 76, 133, .04), transparent);
   user-select: none;
 }
 .panel-badge {
@@ -263,7 +290,11 @@ body {
   flex: 0 0 auto;
 }
 .panel-btn:hover { color: var(--text); border-color: var(--accent); }
-.panel-btn.solid { background: var(--accent); border-color: var(--accent); color: #fff; }
+.panel-btn.solid {
+  background: linear-gradient(135deg, #d94c85, #a06cd5);
+  border: none; color: #fff;
+  box-shadow: 0 2px 6px rgba(217, 76, 133, .3);
+}
 .panel-expand {
   border: none;
   background: transparent;
@@ -404,10 +435,10 @@ body {
   transition: color var(--dur), border-color var(--dur), background var(--dur), box-shadow var(--dur);
 }
 .file-up:hover {
-  color: #fff;
+  color: var(--accent);
   border-color: var(--accent);
   background: var(--accent-soft);
-  box-shadow: 0 0 0 1px rgba(79, 140, 255, .25);
+  box-shadow: 0 0 0 1px rgba(217, 76, 133, .25);
 }
 .file-up:active { transform: translateY(1px); }
 .file-up.is-root {
@@ -427,16 +458,16 @@ body {
   justify-content: center;
   width: 16px;
   height: 16px;
-  border-radius: 4px;
-  background: rgba(79, 140, 255, .16);
+  border-radius: 5px;
+  background: rgba(217, 76, 133, .16);
   color: var(--accent);
   font-size: 11px;
   font-weight: 700;
   line-height: 1;
 }
-.file-up:hover .file-up-ico { background: rgba(79, 140, 255, .28); color: #9ec0ff; }
+.file-up:hover .file-up-ico { background: rgba(217, 76, 133, .28); color: #bf3d73; }
 .file-up.is-root .file-up-ico {
-  background: rgba(139, 147, 167, .12);
+  background: rgba(142, 127, 139, .12);
   color: var(--text-dim);
 }
 .file-path {
@@ -661,7 +692,8 @@ body {
 .dialog {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, .55);
+  background: rgba(77, 61, 73, .32);
+  backdrop-filter: blur(2px);
   display: none;
   align-items: center;
   justify-content: center;
@@ -672,7 +704,7 @@ body {
   width: min(560px, 92vw);
   background: var(--bg-panel);
   border: var(--line-1);
-  border-radius: var(--r-md);
+  border-radius: var(--r-lg);
   padding: var(--sp-5);
   box-shadow: var(--sh-2);
 }
@@ -703,7 +735,8 @@ body {
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-3); }
 
 ::-webkit-scrollbar { width: 9px; height: 9px; }
-::-webkit-scrollbar-thumb { background: #232a3a; border-radius: 5px; }
+::-webkit-scrollbar-thumb { background: #ecd9e4; border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: #e3c3d4; }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* ── 修改权分档面板 ───────────────────────────────────────────── */
@@ -751,7 +784,7 @@ body {
   padding: 4px 7px; border-radius: 5px;
   background: var(--accent-soft); color: var(--text);
 }
-.triage-sug.none { background: rgba(229, 179, 85, .12); color: var(--warn); }
+.triage-sug.none { background: rgba(217, 138, 31, .1); color: var(--warn); }
 .sug-label { color: var(--text-dim); }
 .sug-why { color: var(--text-dim); }
 
@@ -845,15 +878,16 @@ body { overflow: hidden; }
   height: 54px;
   padding: 0 var(--sp-5);
   border-bottom: var(--line-1);
-  background: linear-gradient(180deg, #11151d, #0c0f16);
+  background: linear-gradient(180deg, #ffffff, #fdf3f8);
 }
 .brand { display: flex; align-items: center; gap: var(--sp-2); }
 .brand-mark {
   width: 26px; height: 26px;
   display: grid; place-items: center;
-  border-radius: 8px;
-  background: linear-gradient(135deg, var(--accent), #7b5cff);
+  border-radius: 9px;
+  background: linear-gradient(135deg, #d94c85, #a06cd5);
   color: #fff; font-size: 13px;
+  box-shadow: 0 2px 6px rgba(217, 76, 133, .35);
 }
 .brand-name { font-weight: 600; letter-spacing: .02em; }
 
@@ -873,7 +907,8 @@ body { overflow: hidden; }
 .navbtn.active {
   color: var(--text);
   background: var(--accent-soft);
-  border-color: rgba(79, 140, 255, .45);
+  border-color: rgba(217, 76, 133, .5);
+  font-weight: 600;
 }
 .top-right { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--text-dim); }
 
@@ -960,7 +995,7 @@ body { overflow: hidden; }
   transition: opacity var(--dur), color var(--dur), background var(--dur);
 }
 .side-leaf:hover .side-del { opacity: 1; }
-.side-del:hover { color: var(--err); background: rgba(239, 93, 109, .14); border-color: rgba(239, 93, 109, .35); }
+.side-del:hover { color: var(--err); background: rgba(230, 69, 95, .1); border-color: rgba(230, 69, 95, .4); }
 .side-del:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* 拖拽排序：拖起来的行变淡，落点画一条线 / 整块高亮 */
@@ -1153,15 +1188,15 @@ body { overflow: hidden; }
 .panel-card-more { font-size: var(--fs-xs); color: var(--text-dim); opacity: .7; margin-top: 2px; }
 .panel-card-empty { font-size: var(--fs-xs); color: var(--text-dim); }
 
-.panel-btn.danger { color: var(--err); border-color: rgba(239, 93, 109, .4); margin-left: auto; }
+.panel-btn.danger { color: var(--err); border-color: rgba(230, 69, 95, .45); margin-left: auto; }
 .panel-btn.danger:hover { color: #fff; background: var(--err); border-color: var(--err); }
 
 /* ── 场景详情头 ───────────────────────────────────────────────── */
 .detail-head { display: flex; align-items: center; gap: var(--sp-3); flex: 0 0 auto; }
 .detail-icon {
   width: 34px; height: 34px; display: grid; place-items: center;
-  border-radius: 9px; background: var(--accent-soft);
-  border: 1px solid rgba(79, 140, 255, .3); color: var(--accent);
+  border-radius: 10px; background: var(--accent-soft);
+  border: 1px solid rgba(217, 76, 133, .35); color: var(--accent);
 }
 .detail-names { min-width: 0; }
 .detail-name { font-size: var(--fs-lg); font-weight: 600; }
@@ -1295,7 +1330,7 @@ body { overflow: hidden; }
 .idx-row {
   display: grid; grid-template-columns: 1fr 1fr auto; gap: var(--sp-2);
   padding: 4px 7px; border-radius: 5px; font-size: var(--fs-xs);
-  border-bottom: 1px solid rgba(35, 42, 58, .6);
+  border-bottom: 1px solid var(--border);
 }
 .idx-row:hover { background: var(--bg-panel-hover); }
 .idx-key { color: var(--text); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1661,34 +1696,34 @@ body { overflow: hidden; }
   padding: var(--sp-3);
 }
 .md-mermaid-err-note {
-  color: #e57373;
+  color: #d9534f;
   font-size: var(--fs-xs);
   margin-top: var(--sp-1);
 }
 .md-mermaid-err {
   text-align: left;
-  color: #ef9a9a;
+  color: #c05650;
 }
 
-/* Obsidian 风格 [[wikilink]] */
+/* Obsidian 风格 [[wikilink]] —— 亮色底下用葡萄紫（加深保证可读） */
 a.md-wikilink {
-  color: #7aa2ff;
+  color: #8a4fb5;
   text-decoration: none;
-  border-bottom: 1px solid rgba(122, 162, 255, 0.35);
+  border-bottom: 1px solid rgba(138, 79, 181, 0.45);
   cursor: pointer;
   transition: color .12s ease, border-color .12s ease;
 }
 a.md-wikilink:hover {
-  color: #a8c1ff;
-  border-bottom-color: rgba(168, 193, 255, 0.85);
+  color: #6e2f9e;
+  border-bottom-color: rgba(110, 47, 158, 0.85);
 }
 a.md-wikilink:active {
-  color: #c9d7ff;
+  color: #5c2788;
 }
 /* 预览区里链接别被 md-p 的继承色盖住 */
 .md-editor-preview a.md-wikilink,
 .md a.md-wikilink {
-  color: #7aa2ff;
+  color: #8a4fb5;
 }
 
 /* 行内强调 / 代码（对齐 Obsidian 阅读视图） */
@@ -1706,10 +1741,10 @@ a.md-wikilink:active {
 .md code.md-inline-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.92em;
-  color: #e6c07b;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 4px;
+  color: #c05a86;
+  background: rgba(217, 76, 133, .08);
+  border: 1px solid rgba(217, 76, 133, .18);
+  border-radius: 5px;
   padding: 0.05em 0.35em;
 }
 .md-strong .md-wikilink,
@@ -1724,7 +1759,7 @@ a.md-wikilink:active {
   min-width: 168px; padding: 4px;
   background: var(--bg-panel); color: var(--text);
   border: 1px solid var(--border); border-radius: var(--r-md);
-  box-shadow: 0 10px 34px rgba(0, 0, 0, .55);
+  box-shadow: 0 10px 34px rgba(80, 60, 70, .2);
   font-size: var(--fs-sm);
 }
 .ctx-item {
@@ -1736,7 +1771,7 @@ a.md-wikilink:active {
 }
 .ctx-item:hover { background: var(--bg-panel-hover); }
 .ctx-item.danger { color: var(--err); }
-.ctx-item.danger:hover { background: rgba(239, 93, 109, .14); }
+.ctx-item.danger:hover { background: rgba(230, 69, 95, .1); }
 .ctx-item.disabled { opacity: .45; cursor: default; }
 .ctx-sep { height: 1px; margin: 4px 2px; background: var(--border); }
 
@@ -1819,7 +1854,7 @@ table.ideas-tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-sm
   text-align: left; font-size: var(--fs-xs); font-weight: 600; color: var(--text-dim);
   padding: 5px 8px; border-bottom: var(--line-1); white-space: nowrap;
 }
-.ideas-tbl td { padding: 6px 8px; border-bottom: 1px solid rgba(35, 42, 58, .55); vertical-align: top; }
+.ideas-tbl td { padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .ideas-tbl tr:hover td { background: var(--bg-panel-hover); }
 .ideas-no { color: var(--text-dim); white-space: nowrap; }
 .ideas-idx { font-family: var(--mono); color: var(--accent); white-space: nowrap; }
@@ -2092,3 +2127,61 @@ table.ideas-tbl { width: 100%; border-collapse: collapse; font-size: var(--fs-sm
   tab-size: 2;
 }
 .md-editor-card .dialog-actions { margin-top: var(--sp-3); flex: 0 0 auto; }
+
+/* ════════════════════════════════════════════════════════════════
+   糖果色轮换 🍬 —— 同级元素按位置轮着穿 6 个马卡龙色
+   （粉/紫/蓝/薄荷/蜜桃/珊瑚），五彩斑斓但不刺眼的秘诀：
+   只给「选中态 / 图标 / 悬停描边」上色，底色永远是白/奶油。
+   ════════════════════════════════════════════════════════════════ */
+
+/* 场景页签（顶栏 #scenario-tabs）：选中后一个页签一个色 */
+#scenario-tabs .tab:nth-child(6n+1).active { background: rgba(217, 76, 133, .13); border-color: rgba(217, 76, 133, .55); color: #bf3d73; }
+#scenario-tabs .tab:nth-child(6n+2).active { background: rgba(160, 108, 213, .12); border-color: rgba(160, 108, 213, .5); color: #7a3ba8; }
+#scenario-tabs .tab:nth-child(6n+3).active { background: rgba(91, 168, 236, .13); border-color: rgba(91, 168, 236, .55); color: #2c72ab; }
+#scenario-tabs .tab:nth-child(6n+4).active { background: rgba(53, 181, 140, .12); border-color: rgba(53, 181, 140, .5); color: #177a56; }
+#scenario-tabs .tab:nth-child(6n+5).active { background: rgba(242, 166, 90, .14); border-color: rgba(242, 166, 90, .6); color: #a4651d; }
+#scenario-tabs .tab:nth-child(6n+6).active { background: rgba(239, 123, 123, .12); border-color: rgba(239, 123, 123, .5); color: #b84242; }
+
+/* 主导航（场景 / 注册 / 工作台）：三个页签三色 */
+#mainnav .navbtn:nth-child(3n+1).active { background: rgba(217, 76, 133, .13); border-color: rgba(217, 76, 133, .55); color: #bf3d73; }
+#mainnav .navbtn:nth-child(3n+2).active { background: rgba(160, 108, 213, .12); border-color: rgba(160, 108, 213, .5); color: #7a3ba8; }
+#mainnav .navbtn:nth-child(3n+3).active { background: rgba(91, 168, 236, .13); border-color: rgba(91, 168, 236, .55); color: #2c72ab; }
+
+/* 项目信息页签（§〇 §一 §二 …）：胶囊轮换糖果色 */
+.mem-tabs .mem-tab:nth-child(6n+1).active { background: rgba(217, 76, 133, .13); border-color: #d94c85; color: #bf3d73; }
+.mem-tabs .mem-tab:nth-child(6n+2).active { background: rgba(160, 108, 213, .12); border-color: #a06cd5; color: #7a3ba8; }
+.mem-tabs .mem-tab:nth-child(6n+3).active { background: rgba(91, 168, 236, .13); border-color: #5ba8ec; color: #2c72ab; }
+.mem-tabs .mem-tab:nth-child(6n+4).active { background: rgba(53, 181, 140, .12); border-color: #35b58c; color: #177a56; }
+.mem-tabs .mem-tab:nth-child(6n+5).active { background: rgba(242, 166, 90, .14); border-color: #f2a65a; color: #a4651d; }
+.mem-tabs .mem-tab:nth-child(6n+6).active { background: rgba(239, 123, 123, .12); border-color: #ef7b7b; color: #b84242; }
+
+/* 驾驶舱角色卡 / 注册页角色行：图标小方块轮换糖果色 */
+.ck-cards .ck-card:nth-child(6n+1) .ck-card-icon { background: rgba(217, 76, 133, .14); color: #bf3d73; }
+.ck-cards .ck-card:nth-child(6n+2) .ck-card-icon { background: rgba(160, 108, 213, .13); color: #7a3ba8; }
+.ck-cards .ck-card:nth-child(6n+3) .ck-card-icon { background: rgba(91, 168, 236, .13); color: #2c72ab; }
+.ck-cards .ck-card:nth-child(6n+4) .ck-card-icon { background: rgba(53, 181, 140, .12); color: #177a56; }
+.ck-cards .ck-card:nth-child(6n+5) .ck-card-icon { background: rgba(242, 166, 90, .14); color: #a4651d; }
+.ck-cards .ck-card:nth-child(6n+6) .ck-card-icon { background: rgba(239, 123, 123, .12); color: #b84242; }
+
+.reg-list .reg-row:nth-child(6n+1) .reg-icon { background: rgba(217, 76, 133, .14); color: #bf3d73; }
+.reg-list .reg-row:nth-child(6n+2) .reg-icon { background: rgba(160, 108, 213, .13); color: #7a3ba8; }
+.reg-list .reg-row:nth-child(6n+3) .reg-icon { background: rgba(91, 168, 236, .13); color: #2c72ab; }
+.reg-list .reg-row:nth-child(6n+4) .reg-icon { background: rgba(53, 181, 140, .12); color: #177a56; }
+.reg-list .reg-row:nth-child(6n+5) .reg-icon { background: rgba(242, 166, 90, .14); color: #a4651d; }
+.reg-list .reg-row:nth-child(6n+6) .reg-icon { background: rgba(239, 123, 123, .12); color: #b84242; }
+
+/* 场景详情的角色面板卡：悬停描边轮换糖果色 */
+.panel-card-grid .panel-card:nth-child(6n+1):hover { border-color: #d94c85; box-shadow: 0 3px 12px rgba(217, 76, 133, .18); }
+.panel-card-grid .panel-card:nth-child(6n+2):hover { border-color: #a06cd5; box-shadow: 0 3px 12px rgba(160, 108, 213, .18); }
+.panel-card-grid .panel-card:nth-child(6n+3):hover { border-color: #5ba8ec; box-shadow: 0 3px 12px rgba(91, 168, 236, .18); }
+.panel-card-grid .panel-card:nth-child(6n+4):hover { border-color: #35b58c; box-shadow: 0 3px 12px rgba(53, 181, 140, .18); }
+.panel-card-grid .panel-card:nth-child(6n+5):hover { border-color: #f2a65a; box-shadow: 0 3px 12px rgba(242, 166, 90, .18); }
+.panel-card-grid .panel-card:nth-child(6n+6):hover { border-color: #ef7b7b; box-shadow: 0 3px 12px rgba(239, 123, 123, .18); }
+
+/* 驾驶舱角色卡整卡描边也轮一手（更五彩一点） */
+.ck-cards .ck-card:nth-child(6n+1) { border-top: 3px solid #d94c85; }
+.ck-cards .ck-card:nth-child(6n+2) { border-top: 3px solid #a06cd5; }
+.ck-cards .ck-card:nth-child(6n+3) { border-top: 3px solid #5ba8ec; }
+.ck-cards .ck-card:nth-child(6n+4) { border-top: 3px solid #35b58c; }
+.ck-cards .ck-card:nth-child(6n+5) { border-top: 3px solid #f2a65a; }
+.ck-cards .ck-card:nth-child(6n+6) { border-top: 3px solid #ef7b7b; }
