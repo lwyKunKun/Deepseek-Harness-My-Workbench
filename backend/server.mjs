@@ -2940,21 +2940,30 @@ export async function handleRequest(req, res) {
     // 浏览器进程起不了本地 GUI 应用 ⇒ 客户端只把 sessionId 递过来，这里替它拉起 iTerm2。
     //
     // cwd 从哪来：session 作用域的客户端快照里没有 cwd 字段（实测 dsh-client-ui-session
-    // 里压根没这个词）⇒ 客户端只发 sessionId；这里反查 ~/.dsh/storages/workspace.json
-    // 的 workspaces 表（引擎建会话时 cwd = workspace.path，源码为证：
-    // const cwd = workspace?.path ?? request.cwd ?? defaultCwd）。
+    // 里压根没这个词）⇒ 客户端只发 sessionId。两级反查：
+    //   ① projcache（~/.dsh/storages/session_projcache/sessions/<sid>.json）的
+    //      record.identity.cwd —— 引擎建会话时落的**每会话真值**，优先级最高；
+    //      工作台 API 建的场景会话（cwd=projectRoot）只在这里有，workspace 表不登记它们
+    //   ② workspace.json 的 workspaces 表反查 —— 只兜界面建的会话（引擎建会话时
+    //      cwd = workspace.path，源码为证：const cwd = workspace?.path ?? request.cwd ?? defaultCwd）
     if (p === '/api/terminal/iterm' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req)) || '{}');
       const sessionId = String(body.sessionId || '').trim();
 
-      /** sessionId → 它所在 workspace 的 path；不在任何 workspace（或读不到表）给 null。 */
+      /** sessionId → 该会话的 cwd；查不到（或读不到缓存）给 null。 */
       const cwdOfSession = (sid) => {
-        if (!sid) return null;
-        const file = path.join(
-          process.env.DSH_HOME || path.join(process.env.HOME || '', '.dsh'),
-          'storages', 'workspace.json');
+        if (!sid || !/^[\w.-]+$/.test(sid)) return null; // sid 进文件路径，先挡一把
+        const dsh = process.env.DSH_HOME || path.join(process.env.HOME || '', '.dsh');
+        // ① projcache：每会话一份 record，identity.cwd 是引擎记下的真 cwd
         try {
-          const tbl = (JSON.parse(fs.readFileSync(file, 'utf8')) || {}).tables || {};
+          const rec = JSON.parse(fs.readFileSync(
+            path.join(dsh, 'storages', 'session_projcache', 'sessions', sid + '.json'), 'utf8'));
+          const cwd = String((rec.record && rec.record.identity && rec.record.identity.cwd) || '').trim();
+          if (cwd) return cwd;
+        } catch (e) { /* 没这份缓存 ⇒ 落到 workspace 表 */ }
+        // ② workspace 表反查（旧链路保留兜底）
+        try {
+          const tbl = (JSON.parse(fs.readFileSync(path.join(dsh, 'storages', 'workspace.json'), 'utf8')) || {}).tables || {};
           for (const v of Object.values(tbl.workspaces || {})) {
             if (Array.isArray(v.sessionIds) && v.sessionIds.indexOf(sid) >= 0) {
               return String(v.path || '').trim() || null;
