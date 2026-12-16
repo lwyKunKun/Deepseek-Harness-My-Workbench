@@ -1591,7 +1591,129 @@ PANELS.weekly = function (body, meta, head) {
   }
 };
 
-/* ── 4. links：网址清单 ─────────────────────────────────────────── */
+/* ── 4. embed：嵌本机网页工具（iframe） ───────────────────────────
+ * 场景 json 字段：
+ *   url          必填，要内嵌的页面（如 http://127.0.0.1:5173/）
+ *   urls         可选，备选地址列表（标题栏可切换）
+ *   failHint     连不上时的排查提示
+ *   launchPath   可选，本机 .app / 可执行文件 / 任意路径；点「桌面启动」走 /api/open
+ *   launchLabel  桌面启动按钮文字（默认「🖥 桌面启动」）
+ *   openLabel    新窗口按钮文字（默认「↗ 新窗口」）
+ * 为什么用 iframe 而不是 webview：当前工作台住在 dsh web 浏览器插件里，没有 Electron。
+ */
+PANELS.embed = function (body, meta, head) {
+  var acts = wbHeadActs(head, meta.id);
+  body.classList.add('no-pad');
+
+  var urls = [];
+  if (Array.isArray(meta.urls)) {
+    meta.urls.forEach(function (u) {
+      var s = String(u || '').trim();
+      if (s && urls.indexOf(s) < 0) urls.push(s);
+    });
+  }
+  var primary = String(meta.url || '').trim();
+  if (primary && urls.indexOf(primary) < 0) urls.unshift(primary);
+  if (!urls.length) {
+    body.appendChild(wbEl('div', 'todo-empty', '场景 json 里写 url（例如 http://127.0.0.1:5173/）'));
+    acts.diag.textContent = '未配置';
+    return function () { /* noop */ };
+  }
+
+  var storeKey = 'wb.embed.url.' + (meta.scenario || '') + '.' + (meta.id || '');
+  var cur = urls[0];
+  try {
+    var saved = localStorage.getItem(storeKey);
+    if (saved && urls.indexOf(saved) >= 0) cur = saved;
+  } catch (e) { /* ignore */ }
+
+  var wrap = wbEl('div', 'embed-wrap');
+  var frame = wbEl('iframe', 'embed-frame');
+  frame.setAttribute('title', meta.title || '嵌入页');
+  frame.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen');
+  // 不设 sandbox：本机工具常要 localStorage / fetch 同源 API
+  wrap.appendChild(frame);
+
+  var banner = wbEl('div', 'embed-banner');
+  banner.hidden = true;
+  var bannerText = wbEl('div', 'embed-banner-text',
+    meta.failHint || '页面空白？先确认本机服务已启动，再点「刷新」或「桌面启动」。');
+  banner.appendChild(bannerText);
+  wrap.appendChild(banner);
+  body.appendChild(wrap);
+
+  function setSrc(u) {
+    cur = u;
+    try { localStorage.setItem(storeKey, u); } catch (e) { /* ignore */ }
+    frame.src = u;
+    acts.diag.textContent = u.replace(/^https?:\/\//, '');
+    banner.hidden = true;
+    // 无法可靠侦测 iframe 跨域加载失败；给用户一个延迟提示条（可关）
+    if (hintTimer) clearTimeout(hintTimer);
+    hintTimer = setTimeout(function () {
+      if (!gone) banner.hidden = false;
+    }, 4500);
+  }
+
+  var gone = false;
+  var hintTimer = null;
+
+  wbHeadButton(head, '⟳', '刷新嵌入页', function () {
+    try { frame.contentWindow.location.reload(); }
+    catch (e) { setSrc(cur); } // 跨域 reload 会抛错 ⇒ 重设 src
+  });
+  wbHeadButton(head, meta.openLabel || '↗ 新窗口', '在浏览器新标签打开', function () {
+    try { window.open(cur, '_blank', 'noopener,noreferrer'); }
+    catch (e) { wbToast('打不开新窗口', true); }
+  });
+
+  if (meta.launchPath) {
+    wbHeadButton(head, meta.launchLabel || '🖥 桌面启动', '用系统打开：' + meta.launchPath, function () {
+      wbApi('POST', '/api/open', { target: meta.launchPath }).then(function (r) {
+        if (r && r.ok) {
+          wbToast('已启动桌面端');
+          // 桌面端起来后稍等再刷一次（sidecar 需要时间）
+          setTimeout(function () { if (!gone) setSrc(cur); }, 2500);
+        } else {
+          wbToast('启动失败：' + ((r && r.error) || '未知'), true);
+        }
+      }).catch(function (e) {
+        wbToast('启动失败：' + ((e && e.message) || e), true);
+      });
+    });
+  }
+
+  // 多个备选地址：下拉切换
+  if (urls.length > 1) {
+    var sel = document.createElement('select');
+    sel.className = 'embed-url-sel';
+    sel.title = '切换嵌入地址';
+    urls.forEach(function (u) {
+      var o = document.createElement('option');
+      o.value = u;
+      o.textContent = u.replace(/^https?:\/\//, '');
+      if (u === cur) o.selected = true;
+      sel.appendChild(o);
+    });
+    sel.addEventListener('click', function (e) { e.stopPropagation(); });
+    sel.addEventListener('change', function () { setSrc(sel.value); });
+    head.appendChild(sel);
+  }
+
+  // 点提示条就收起
+  banner.addEventListener('click', function () { banner.hidden = true; });
+
+  setSrc(cur);
+  wbAct(meta.scenario, '打开嵌入页', meta.title || cur, cur);
+
+  return function () {
+    gone = true;
+    if (hintTimer) clearTimeout(hintTimer);
+    try { frame.src = 'about:blank'; } catch (e) { /* ignore */ }
+  };
+};
+
+/* ── 4b. links：网址清单 ─────────────────────────────────────────── */
 PANELS.links = function (body, meta, head) {
   var acts = wbHeadActs(head, meta.id);
   var list = wbEl('div', 'links-list');

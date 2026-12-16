@@ -2212,6 +2212,44 @@ export async function handleRequest(req, res) {
       return;
     }
 
+    // 打开本机路径 / 本机 URL / .app（embed 面板「桌面启动」用）
+    // 安全边界：只允许 http(s)://127.0.0.1|localhost，或磁盘上真实存在的绝对路径。
+    if (p === '/api/open' && req.method === 'POST') {
+      let body = {};
+      try { body = JSON.parse((await readBody(req)) || '{}'); } catch (e) { body = {}; }
+      const target = String(body.target || '').trim();
+      if (!target) {
+        sendJson(res, 400, { ok: false, error: '缺 target' });
+        return;
+      }
+      const isLocalUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?([/?#].*)?$/i.test(target);
+      const isAbsPath = path.isAbsolute(target);
+      if (!isLocalUrl && !isAbsPath) {
+        sendJson(res, 400, { ok: false, error: '只允许本机 http(s) 地址或绝对路径' });
+        return;
+      }
+      if (isAbsPath) {
+        let st = null;
+        try { st = fs.statSync(target); } catch (e) { st = null; }
+        if (!st) {
+          sendJson(res, 404, { ok: false, error: '路径不存在：' + target });
+          return;
+        }
+      }
+      try {
+        const { promisify } = await import('node:util');
+        const cp = await import('node:child_process');
+        const run = promisify(cp.execFile);
+        // macOS `open`：URL 直接开浏览器；.app / 文件交给 LaunchServices
+        await run('open', [target], { timeout: 15000 });
+        sendJson(res, 200, { ok: true, target });
+      } catch (e) {
+        const msg = String((e && e.stderr) || (e && e.message) || e);
+        sendJson(res, 500, { ok: false, error: 'open 失败：' + msg.slice(0, 300) });
+      }
+      return;
+    }
+
     // 引擎连接：把启动 token 换成签名 cookie，塞给浏览器
     if (p === '/api/engine/link') {
       let token = url.searchParams.get('token') || '';
